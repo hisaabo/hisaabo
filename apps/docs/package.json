@@ -10,11 +10,11 @@
     "check:platform": "tsx scripts/check-platform-coverage.ts"
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.42.6",
-    "astro": "^7.3.8",
-    "sharp": "^0.35.5"
+    "@astrojs/starlight": "^0.43.2",
+    "astro": "^7.4.14",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.10"
+    "@astrojs/check": "^0.9.12"
   }
 }
