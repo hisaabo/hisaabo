@@ -47,7 +47,10 @@ async function touchTenantActivity(tenantId: string): Promise<void> {
         isNotNull(tenants.inactiveReminderSentAt),
       ),
     ))
-    .catch((err) => { logger.warn({ err, tenantId }, "Failed to update tenant activity"); });
+    .catch((err) => {
+      tenantActivityTouches.delete(tenantId);
+      logger.warn({ err, tenantId }, "Failed to update tenant activity");
+    });
 }
 
 // ── Session resolution (cache-backed) ─────────────────────────────────────────
