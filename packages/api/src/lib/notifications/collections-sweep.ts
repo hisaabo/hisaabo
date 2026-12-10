@@ -17,12 +17,13 @@
  * and the dedupe keys stop anything from firing twice.
  */
 
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import { controlDb, getTenantDb, withDedicatedTenantDb, tenants, type TenantDatabase } from "@hisaabo/db";
 import { DEFAULT_TIME_ZONE, minutesInTimeZone } from "@hisaabo/shared";
 import { logger } from "../logger.js";
 import { emitNotificationEvent } from "./emit.js";
 import { shouldPauseTenantAutomation } from "../tenant-inactivity-policy.js";
+import { tenantBusinessScope } from "../tenant-businesses.js";
 
 export const OVERDUE_BUCKETS = [60, 30, 7] as const;
 const BUCKET_WINDOW_DAYS = 3;
@@ -62,6 +63,7 @@ export async function sweepCollections(
   db: TenantDatabase,
   tenantId: string | null,
   maxPerBusiness: number = MAX_EVENTS_PER_BUSINESS_PER_SWEEP,
+  businessScope?: SQL,
 ): Promise<number> {
   const tz = DEFAULT_TIME_ZONE;
   const result = await db.execute(sql`
@@ -81,6 +83,9 @@ export async function sweepCollections(
       AND ((now() AT TIME ZONE ${tz})::date - (i.due_date AT TIME ZONE ${tz})::date) IN (
         0, 7, 8, 9, 30, 31, 32, 60, 61, 62
       )
+      AND ${businessScope
+        ? sql`i.business_id IN (SELECT businesses.id FROM businesses WHERE ${businessScope})`
+        : sql`true`}
     ORDER BY i.due_date DESC, i.id
   `);
   const rows = result as unknown as DueRow[];
@@ -149,11 +154,15 @@ async function tick(): Promise<void> {
   try {
     if (process.env.MULTI_TENANT !== "true") {
       const active = await controlDb
-        .select({ lastActivityAt: tenants.lastActivityAt })
+        .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
         .from(tenants)
         .where(eq(tenants.status, "active"));
-      if (active.length > 0 && active.every((t) => shouldPauseTenantAutomation(t.lastActivityAt))) return;
-      await sweepCollections(await getTenantDb("single"), null);
+      const db = await getTenantDb("single");
+      for (const tenant of active) {
+        if (shouldPauseTenantAutomation(tenant.lastActivityAt)) continue;
+        const scope = await tenantBusinessScope(tenant.id);
+        await sweepCollections(db, tenant.id, MAX_EVENTS_PER_BUSINESS_PER_SWEEP, scope);
+      }
       return;
     }
     const active = await controlDb
