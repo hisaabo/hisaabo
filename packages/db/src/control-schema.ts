@@ -45,6 +45,7 @@ export const tenants = pgTable("tenants", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
   uniqueIndex("tenants_slug_idx").on(t.slug),
+  index("tenants_inactivity_idx").on(t.status, t.lastActivityAt),
 ]);
 
 // ── Users (moved from schema.ts) ───────────────────────────────
