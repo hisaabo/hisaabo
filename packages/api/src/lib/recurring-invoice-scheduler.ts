@@ -26,6 +26,7 @@ import {
 import { generateInvoiceInTx, toTemplateRow, computeNextRunDate, templateAnchor } from "./recurring-invoice-generator.js";
 import { RECURRING_RUNS_PER_MONTH_FREE } from "./plan-limits.js";
 import { businessYearMonth, businessMonthStart, businessDateOf } from "@hisaabo/shared";
+import { shouldPauseTenantAutomation } from "./tenant-inactivity-policy.js";
 
 const TICK_MS = 60_000; // 60 seconds
 const MAX_CATCHUP = 12; // Max invoices per template per tick to prevent runaway loops
@@ -42,15 +43,25 @@ async function tick() {
   tickInFlight = true;
   try {
     if (!isMultiTenant) {
+      // A self-hosted install shares one tenant database, so pause its global
+      // scheduler only when every active organization is inactive.
+      const activeTenants = await controlDb
+        .select({ lastActivityAt: tenants.lastActivityAt })
+        .from(tenants)
+        .where(eq(tenants.status, "active"));
+      if (activeTenants.length > 0 && activeTenants.every((t) => shouldPauseTenantAutomation(t.lastActivityAt))) {
+        return;
+      }
       const db = await getTenantDb("single");
       await processDueTemplates(db);
     } else {
       const activeTenants = await controlDb
-        .select({ id: tenants.id })
+        .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
         .from(tenants)
         .where(eq(tenants.status, "active"));
 
       for (const tenant of activeTenants) {
+        if (shouldPauseTenantAutomation(tenant.lastActivityAt)) continue;
         try {
           await withDedicatedTenantDb(tenant.id, (db) => processDueTemplates(db));
         } catch (err) {
