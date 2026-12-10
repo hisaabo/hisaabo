@@ -22,6 +22,7 @@ import { controlDb, getTenantDb, withDedicatedTenantDb, tenants, type TenantData
 import { DEFAULT_TIME_ZONE, minutesInTimeZone } from "@hisaabo/shared";
 import { logger } from "../logger.js";
 import { emitNotificationEvent } from "./emit.js";
+import { shouldPauseTenantAutomation } from "../tenant-inactivity-policy.js";
 
 export const OVERDUE_BUCKETS = [60, 30, 7] as const;
 const BUCKET_WINDOW_DAYS = 3;
@@ -147,11 +148,20 @@ async function tick(): Promise<void> {
   if (minute < SWEEP_START_MINUTE || minute >= SWEEP_END_MINUTE) return;
   try {
     if (process.env.MULTI_TENANT !== "true") {
+      const active = await controlDb
+        .select({ lastActivityAt: tenants.lastActivityAt })
+        .from(tenants)
+        .where(eq(tenants.status, "active"));
+      if (active.length > 0 && active.every((t) => shouldPauseTenantAutomation(t.lastActivityAt))) return;
       await sweepCollections(await getTenantDb("single"), null);
       return;
     }
-    const active = await controlDb.select({ id: tenants.id }).from(tenants).where(eq(tenants.status, "active"));
+    const active = await controlDb
+      .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
+      .from(tenants)
+      .where(eq(tenants.status, "active"));
     for (const t of active) {
+      if (shouldPauseTenantAutomation(t.lastActivityAt)) continue;
       try {
         // One-connection client per tenant, closed afterwards: the sweep visits
         // every tenant and must not cycle them all through the shared pool cache.
