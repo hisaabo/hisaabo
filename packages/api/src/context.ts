@@ -4,7 +4,7 @@ import { logger } from "./lib/logger.js";
 import type { AuditSource } from "@hisaabo/shared";
 import { getTrustedClientIp } from "./lib/client-ip.js";
 import { auditSourceFromHeaders } from "./lib/audit-source.js";
-import { controlDb } from "@hisaabo/db";
+import { controlDb, tenants } from "@hisaabo/db";
 import { sessions, users, apiKeys, accessTokens } from "@hisaabo/db";
 import { eq, gt, and, or, isNull, lt, sql } from "drizzle-orm";
 import {
@@ -26,6 +26,29 @@ const BEARER_SESSION_DURATION_MS = 7 * 24 * 60 * 60 * 1000; // 7-day sliding win
 // Bearer sessions already have a 7-day sliding window (stricter) so this
 // clause is effectively cookie-only.
 const COOKIE_IDLE_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+
+// Keep organization activity writes bounded while still refreshing idle state promptly.
+const TENANT_ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
+const tenantActivityTouches = new Map<string, number>();
+
+function touchTenantActivity(tenantId: string): void {
+  const nowMs = Date.now();
+  const lastTouch = tenantActivityTouches.get(tenantId) ?? 0;
+  if (nowMs - lastTouch < TENANT_ACTIVITY_TOUCH_INTERVAL_MS) return;
+  tenantActivityTouches.set(tenantId, nowMs);
+
+  void controlDb
+    .update(tenants)
+    .set({ lastActivityAt: new Date(nowMs), inactiveReminderSentAt: null })
+    .where(and(
+      eq(tenants.id, tenantId),
+      or(
+        lt(tenants.lastActivityAt, sql`now() - interval '1 minute'`),
+        isNotNull(tenants.inactiveReminderSentAt),
+      ),
+    ))
+    .catch((err) => { logger.warn({ err, tenantId }, "Failed to update tenant activity"); });
+}
 
 // ── Session resolution (cache-backed) ─────────────────────────────────────────
 //
@@ -287,6 +310,12 @@ export async function createContext(opts: FetchCreateContextFnOptions) {
       tenantId = s.tenantId;
       authTokenKind = "cookie";
     }
+  }
+
+  // Only human session authentication counts as organization activity.
+  // API keys are integrations and must not keep an otherwise idle organization active.
+  if (user && tenantId && authTokenKind !== null) {
+    touchTenantActivity(tenantId);
   }
 
   const businessId = opts.req.headers.get("x-business-id");
