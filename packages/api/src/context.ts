@@ -6,7 +6,7 @@ import { getTrustedClientIp } from "./lib/client-ip.js";
 import { auditSourceFromHeaders } from "./lib/audit-source.js";
 import { controlDb, tenants } from "@hisaabo/db";
 import { sessions, users, apiKeys, accessTokens } from "@hisaabo/db";
-import { eq, gt, and, or, isNull, lt, sql } from "drizzle-orm";
+import { eq, gt, and, or, isNull, isNotNull, lt, sql } from "drizzle-orm";
 import {
   sessionCache,
   accessTokenCache,
@@ -39,7 +39,7 @@ function touchTenantActivity(tenantId: string): void {
 
   void controlDb
     .update(tenants)
-    .set({ lastActivityAt: new Date(nowMs), inactiveReminderSentAt: null })
+    .set({ lastActivityAt: new Date(nowMs), inactiveReminderClaimedAt: null, inactiveReminderSentAt: null })
     .where(and(
       eq(tenants.id, tenantId),
       or(
