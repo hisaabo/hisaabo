@@ -31,13 +31,13 @@ const COOKIE_IDLE_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const TENANT_ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
 const tenantActivityTouches = new Map<string, number>();
 
-function touchTenantActivity(tenantId: string): void {
+async function touchTenantActivity(tenantId: string): Promise<void> {
   const nowMs = Date.now();
   const lastTouch = tenantActivityTouches.get(tenantId) ?? 0;
   if (nowMs - lastTouch < TENANT_ACTIVITY_TOUCH_INTERVAL_MS) return;
   tenantActivityTouches.set(tenantId, nowMs);
 
-  void controlDb
+  await controlDb
     .update(tenants)
     .set({ lastActivityAt: new Date(nowMs), inactiveReminderClaimedAt: null, inactiveReminderSentAt: null })
     .where(and(
@@ -315,7 +315,7 @@ export async function createContext(opts: FetchCreateContextFnOptions) {
   // Only human session authentication counts as organization activity.
   // API keys are integrations and must not keep an otherwise idle organization active.
   if (user && tenantId && authTokenKind !== null) {
-    touchTenantActivity(tenantId);
+    await touchTenantActivity(tenantId);
   }
 
   const businessId = opts.req.headers.get("x-business-id");
