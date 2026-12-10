@@ -37,6 +37,8 @@ export const tenants = pgTable("tenants", {
   webmcpDisabled: boolean("webmcp_disabled").default(false).notNull(),
   // Last human-authenticated use of this organization; used to suspend idle automation.
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).defaultNow().notNull(),
+  // Claim lease prevents duplicate reminder sends across API replicas; stale claims are retried.
+  inactiveReminderClaimedAt: timestamp("inactive_reminder_claimed_at", { withTimezone: true }),
   // Set after the 30-day inactivity reminder is sent; cleared on the next human activity.
   inactiveReminderSentAt: timestamp("inactive_reminder_sent_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
