@@ -14,7 +14,7 @@
  * requests are using.
  */
 
-import { eq, and, sql, gte, lte, asc, desc } from "drizzle-orm";
+import { eq, and, sql, gte, lte, asc, desc, inArray } from "drizzle-orm";
 import {
   getTenantDb,
   withDedicatedTenantDb,
@@ -22,11 +22,13 @@ import {
   tenants,
   recurringInvoiceTemplates,
   recurringInvoiceRuns,
+  businesses,
 } from "@hisaabo/db";
 import { generateInvoiceInTx, toTemplateRow, computeNextRunDate, templateAnchor } from "./recurring-invoice-generator.js";
 import { RECURRING_RUNS_PER_MONTH_FREE } from "./plan-limits.js";
 import { businessYearMonth, businessMonthStart, businessDateOf } from "@hisaabo/shared";
 import { shouldPauseTenantAutomation } from "./tenant-inactivity-policy.js";
+import { tenantBusinessScope } from "./tenant-businesses.js";
 
 const TICK_MS = 60_000; // 60 seconds
 const MAX_CATCHUP = 12; // Max invoices per template per tick to prevent runaway loops
@@ -43,17 +45,25 @@ async function tick() {
   tickInFlight = true;
   try {
     if (!isMultiTenant) {
-      // A self-hosted install shares one tenant database, so pause its global
-      // scheduler only when every active organization is inactive.
+      // Self-hosted installs share a database. Apply the same creator-membership
+      // scope used by authorization so one idle organization does not stop others.
       const activeTenants = await controlDb
-        .select({ lastActivityAt: tenants.lastActivityAt })
+        .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
         .from(tenants)
         .where(eq(tenants.status, "active"));
-      if (activeTenants.length > 0 && activeTenants.every((t) => shouldPauseTenantAutomation(t.lastActivityAt))) {
-        return;
-      }
       const db = await getTenantDb("single");
-      await processDueTemplates(db);
+      for (const tenant of activeTenants) {
+        if (shouldPauseTenantAutomation(tenant.lastActivityAt)) continue;
+        const scope = await tenantBusinessScope(tenant.id);
+        if (!scope) {
+          await processDueTemplates(db);
+          continue;
+        }
+        const tenantBusinesses = await db.select({ id: businesses.id }).from(businesses).where(scope);
+        if (tenantBusinesses.length > 0) {
+          await processDueTemplates(db, tenantBusinesses.map((business) => business.id));
+        }
+      }
     } else {
       const activeTenants = await controlDb
         .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
@@ -254,7 +264,8 @@ async function alreadyRecordedFailure(
   }
 }
 
-export async function processDueTemplates(db: SchedulerDb) {
+export async function processDueTemplates(db: SchedulerDb, businessIds?: string[]) {
+  if (businessIds && businessIds.length === 0) return;
   // Unlocked peek at what is due; each template is then claimed under its own
   // row lock (processOccurrence), which is what excludes concurrent runners.
   const due = await db.select({ id: recurringInvoiceTemplates.id })
@@ -262,6 +273,7 @@ export async function processDueTemplates(db: SchedulerDb) {
     .where(and(
       eq(recurringInvoiceTemplates.status, "active"),
       lte(recurringInvoiceTemplates.nextRunDate, new Date()),
+      businessIds ? inArray(recurringInvoiceTemplates.businessId, businessIds) : undefined,
     ))
     .orderBy(asc(recurringInvoiceTemplates.nextRunDate))
     .limit(MAX_TEMPLATES_PER_TICK);
