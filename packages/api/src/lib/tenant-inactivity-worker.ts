@@ -21,6 +21,7 @@ let inFlight = false;
 
 async function sendReminder(tenantId: string): Promise<void> {
   const [claimed] = await controlDb
+    // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
     .update(tenants)
     .set({ inactiveReminderClaimedAt: new Date() })
     .where(and(
@@ -50,7 +51,9 @@ async function sendReminder(tenantId: string): Promise<void> {
       .limit(1);
 
     if (!tenant || !shouldSendTenantInactivityReminder(tenant.lastActivityAt, tenant.reminderSentAt)) {
-      await controlDb.update(tenants)
+      await controlDb
+        // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
+        .update(tenants)
         .set({ inactiveReminderClaimedAt: null })
         .where(eq(tenants.id, tenantId));
       return;
@@ -69,7 +72,9 @@ async function sendReminder(tenantId: string): Promise<void> {
 
     if (!owner?.email) {
       logger.warn({ tenantId }, "[tenant-inactivity] no owner email found; reminder will be retried");
-      await controlDb.update(tenants)
+      await controlDb
+        // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
+        .update(tenants)
         .set({ inactiveReminderClaimedAt: null })
         .where(eq(tenants.id, tenantId));
       return;
@@ -90,7 +95,9 @@ async function sendReminder(tenantId: string): Promise<void> {
     });
 
     // Do not overwrite a concurrent sign-in that reset the inactivity period.
-    await controlDb.update(tenants)
+    await controlDb
+        // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
+        .update(tenants)
       .set({ inactiveReminderSentAt: new Date(), inactiveReminderClaimedAt: null })
       .where(and(
         eq(tenants.id, tenantId),
@@ -100,7 +107,9 @@ async function sendReminder(tenantId: string): Promise<void> {
       ));
     logger.info({ tenantId, email: owner.email }, "[tenant-inactivity] sent inactivity reminder");
   } catch (err) {
-    await controlDb.update(tenants)
+    await controlDb
+        // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
+        .update(tenants)
       .set({ inactiveReminderClaimedAt: null })
       .where(eq(tenants.id, tenantId))
       .catch((releaseErr) => {

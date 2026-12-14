@@ -37,6 +37,7 @@ async function touchTenantActivity(tenantId: string, userId: string): Promise<vo
   if (nowMs - lastTouch < TENANT_ACTIVITY_TOUCH_INTERVAL_MS) return;
   tenantActivityTouches.set(tenantId, nowMs);
 
+  // cache-guard: only inactivity metadata changes; cached authorization fields are untouched.
   await controlDb
     .update(tenants)
     .set({ lastActivityAt: new Date(nowMs), inactiveReminderClaimedAt: null, inactiveReminderSentAt: null })

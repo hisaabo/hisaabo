@@ -73,6 +73,8 @@ export const ALLOWED_WRITERS: Record<string, string[]> = {
   tenants: [
     "routers/auth.ts",
     "routers/tenant.ts",
+    "context.ts", // bounded tenant activity metadata touch
+    "lib/tenant-inactivity-worker.ts", // reminder lease and sent timestamps
     "bin/encrypt-sensitive-fields.ts", // CLI process (cache-guard: DB trigger)
     "bin/rotate-key.ts", // CLI process (cache-guard: DB trigger)
   ],
