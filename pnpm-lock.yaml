@@ -66,13 +66,13 @@ importers:
         specifier: ^1.29.0
         version: 1.30.0
       react:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0
       react-dom:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0(react@19.2.0)
       react-router-dom:
-        specifier: ^7.18.5
+        specifier: ^7.0.0
         version: 7.18.5(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
     devDependencies:
       '@hisaabo/api':
@@ -206,7 +206,7 @@ importers:
         specifier: ^2.2.4
         version: 2.2.4
       react:
-        specifier: 19.2.0
+        specifier: ^19.2.0
         version: 19.2.0
       react-native:
         specifier: 0.83.6
@@ -261,10 +261,10 @@ importers:
   apps/ops:
     dependencies:
       react:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0
       react-dom:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0(react@19.2.0)
     devDependencies:
       '@tailwindcss/vite':
@@ -292,10 +292,10 @@ importers:
   apps/store:
     dependencies:
       react:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0
       react-dom:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0(react@19.2.0)
     devDependencies:
       '@playwright/test':
@@ -371,10 +371,10 @@ importers:
         specifier: ^5.5.207
         version: 5.5.207
       react:
-        specifier: 19.2.0
+        specifier: ^19.0.0
         version: 19.2.0
       react-dom:
-        specifier: 19.2.0
+        specifier: ^19.2.4
         version: 19.2.0(react@19.2.0)
       recharts:
         specifier: ^3.10.1
@@ -429,7 +429,7 @@ importers:
         specifier: ^25.0.0
         version: 25.0.1
       postcss:
-        specifier: ^8.5.29
+        specifier: ^8.4.49
         version: 8.5.29
       tailwindcss:
         specifier: ^3.4.17
@@ -480,7 +480,7 @@ importers:
         specifier: ^4.13.13
         version: 4.13.13
       nanoid:
-        specifier: ^5.1.16
+        specifier: ^5.0.0
         version: 5.1.16
       pdfkit:
         specifier: ^0.20.2
