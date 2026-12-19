@@ -4,16 +4,9 @@ ALTER TABLE "tenants" ADD COLUMN "inactive_reminder_claimed_at" timestamp with t
 --> statement-breakpoint
 ALTER TABLE "tenants" ADD COLUMN "inactive_reminder_sent_at" timestamp with time zone;
 --> statement-breakpoint
-UPDATE "tenants" AS tenant
-SET "last_activity_at" = COALESCE(
-  (
-    SELECT MAX(COALESCE(session."last_used_at", session."created_at"))
-    FROM "sessions" AS session
-    WHERE session."tenant_id" = tenant."id"
-  ),
-  tenant."created_at",
-  now()
-);
+-- Start the inactivity clock at deployment: session history may have been pruned, so
+-- deriving it would wrongly mark active organizations idle and email their owners.
+UPDATE "tenants" SET "last_activity_at" = now();
 --> statement-breakpoint
 ALTER TABLE "tenants" ALTER COLUMN "last_activity_at" SET DEFAULT now();
 --> statement-breakpoint

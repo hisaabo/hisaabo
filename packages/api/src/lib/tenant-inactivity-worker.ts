@@ -96,8 +96,8 @@ async function sendReminder(tenantId: string): Promise<void> {
 
     // Do not overwrite a concurrent sign-in that reset the inactivity period.
     await controlDb
-        // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
-        .update(tenants)
+      // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
+      .update(tenants)
       .set({ inactiveReminderSentAt: new Date(), inactiveReminderClaimedAt: null })
       .where(and(
         eq(tenants.id, tenantId),
@@ -108,8 +108,8 @@ async function sendReminder(tenantId: string): Promise<void> {
     logger.info({ tenantId, email: owner.email }, "[tenant-inactivity] sent inactivity reminder");
   } catch (err) {
     await controlDb
-        // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
-        .update(tenants)
+      // cache-guard: reminder lease/timestamps do not change cached tenant authorization fields.
+      .update(tenants)
       .set({ inactiveReminderClaimedAt: null })
       .where(eq(tenants.id, tenantId))
       .catch((releaseErr) => {
