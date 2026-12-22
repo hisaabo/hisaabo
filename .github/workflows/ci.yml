@@ -466,3 +466,24 @@ jobs:
           grep -qx "HISAABO_COMMIT=${GITHUB_SHA}" <<<"$env_lines"
           revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")
           test "$revision" = "$GITHUB_SHA"
+
+      # Building alone does not prove the all-in-one image starts: PostgreSQL,
+      # migrations, API and worker are only wired together at runtime.
+      - name: Boot the ONCE image
+        if: matrix.image == 'once'
+        run: |
+          docker run -d --name once \
+            -e CORS_ORIGINS=https://app.example.com \
+            -e ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+            -e RESEND_API_KEY=ci-placeholder \
+            hisaabo-once:test
+          for _ in $(seq 1 60); do
+            if docker exec once curl -fsS -m 2 -o /dev/null http://localhost/up 2>/dev/null \
+              && docker logs once 2>&1 | grep -q 'queue worker started'; then
+              echo "ONCE image is up"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs once
+          exit 1

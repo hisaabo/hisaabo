@@ -610,7 +610,11 @@ PostgreSQL 16 + Node API in a single container with s6-overlay:
 
 ```bash
 docker build -f Dockerfile.once -t hisaabo-once .
-docker run -v /data/hisaabo:/storage -p 80:80 hisaabo-once
+docker run -v /data/hisaabo:/storage -p 80:80 \
+  -e CORS_ORIGINS=https://app.example.com \
+  -e ENCRYPTION_KEY=<64 hex characters> \
+  -e RESEND_API_KEY=<key> \
+  hisaabo-once
 ```
 
 ### Cloudflare Pages (frontends)

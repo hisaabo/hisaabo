@@ -171,20 +171,27 @@ export async function createLoginLink(
 
 /**
  * ONCE all-in-one image: the API's s6 run script exports DATABASE_URL, but a
- * `docker exec` shell does not inherit it. Rebuild the same unix-socket URL from
- * the secret the image keeps on the /storage volume.
+ * `docker exec` shell does not inherit it. Rebuild the same unix-socket settings
+ * from the secret the image keeps on the /storage volume. The socket directory
+ * and credentials go in PG* variables: a URL with credentials but no host is
+ * invalid, and postgres.js ignores `?host=`.
  */
-export function deriveOnceDatabaseUrl(
+export function deriveOnceDatabaseEnv(
   env: Record<string, string | undefined>,
   fileExists: (p: string) => boolean = existsSync,
   readFile: (p: string) => string = (p) => readFileSync(p, "utf8"),
-): string | null {
+): Record<string, string> | null {
   if (env.CONTROL_DATABASE_URL || env.DATABASE_URL) return null;
   const secretPath = "/storage/secrets/pg_app_password";
   if (!fileExists(secretPath)) return null;
   const password = readFile(secretPath).trim();
   if (!password) return null;
-  return `postgresql://postgres:${encodeURIComponent(password)}@/hisaabo?host=/storage/run`;
+  return {
+    DATABASE_URL: "postgresql:///hisaabo",
+    PGHOST: "/storage/run",
+    PGUSER: "postgres",
+    PGPASSWORD: password,
+  };
 }
 
 async function openControlStore(): Promise<{ store: LoginLinkStore; close: () => Promise<void> }> {
@@ -236,8 +243,7 @@ export async function runLoginLink(
   try {
     const baseUrl = resolveLoginLinkBaseUrl(args.baseUrl, process.env);
 
-    const onceUrl = deriveOnceDatabaseUrl(process.env);
-    if (onceUrl) process.env.DATABASE_URL = onceUrl;
+    Object.assign(process.env, deriveOnceDatabaseEnv(process.env));
     if (!process.env.CONTROL_DATABASE_URL && !process.env.DATABASE_URL) {
       throw new LoginLinkError(
         "DATABASE_URL is not set. Run this inside the API container (docker compose exec api …), where it is provided.",
