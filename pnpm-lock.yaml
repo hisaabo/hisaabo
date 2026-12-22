@@ -6053,6 +6053,7 @@ packages:
 
   fontfaceobserver@2.3.0:
     resolution: {integrity: sha512-6FPvD/IVyT4ZlNe7Wcn5Fb/4ChigpucKYSvD6a+0iMoLn2inpo711eyIcKjmDtE5XNcgAkSH9uN/nfAeZzHEfg==}
+    deprecated: No longer maintained. All modern browsers support the CSS Font Loading API (document.fonts and FontFace); use that instead.
 
   fontkit@2.0.4:
     resolution: {integrity: sha512-syetQadaUEDNdxdugga9CpEYVaQIxOwk7GlwZWWZ19//qW4zE5bknOKeMBDYAASwnpaSHKJITRLMF9m1fp3s6g==}
@@ -9490,8 +9491,8 @@ packages:
     resolution: {integrity: sha512-7KxauUdBmSdWnmpaGFg+ppNjKF8uNLry8LyzjauQDOVONfFLNKrKvQOxZ/VuTIcS/gge/YNahf5RIIQWTSarlg==}
     engines: {node: ^12.13.0 || ^14.15.0 || >=16.0.0}
 
-  ws@7.5.14:
-    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
+  ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -9502,8 +9503,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.23.0:
-    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -11159,7 +11160,7 @@ snapshots:
       terminal-link: 2.1.1
       toqr: 0.1.1
       wrap-ansi: 7.0.0
-      ws: 8.23.0
+      ws: 8.23.4
       zod: 4.6.7
     optionalDependencies:
       expo-router: 55.0.18(qphdwbxnkmjxv25uiuytalxlwu)
@@ -12413,7 +12414,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 7.4.2
       serve-static: 1.16.3
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -12432,7 +12433,7 @@ snapshots:
       nullthrows: 1.1.1
       open: 7.4.2
       serve-static: 1.16.3
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - supports-color
@@ -16245,7 +16246,7 @@ snapshots:
       whatwg-encoding: 2.0.0
       whatwg-mimetype: 3.0.0
       whatwg-url: 11.0.0
-      ws: 8.23.0
+      ws: 8.23.4
       xml-name-validator: 4.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -16273,7 +16274,7 @@ snapshots:
       whatwg-encoding: 3.1.1
       whatwg-mimetype: 4.0.0
       whatwg-url: 14.2.0
-      ws: 8.23.0
+      ws: 8.23.4
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - bufferutil
@@ -16877,7 +16878,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -16922,7 +16923,7 @@ snapshots:
       serialize-error: 2.1.0
       source-map: 0.5.7
       throat: 5.0.0
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.3
     transitivePeerDependencies:
       - bufferutil
@@ -17715,7 +17716,7 @@ snapshots:
   react-devtools-core@6.1.5:
     dependencies:
       shell-quote: 1.12.0
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -17837,7 +17838,7 @@ snapshots:
       semver: 7.7.4
       stacktrace-parser: 0.1.11
       whatwg-fetch: 3.6.20
-      ws: 7.5.14
+      ws: 7.5.16
       yargs: 17.7.2
     optionalDependencies:
       '@types/react': 19.2.14
@@ -19520,9 +19521,9 @@ snapshots:
       imurmurhash: 0.1.4
       signal-exit: 3.0.7
 
-  ws@7.5.14: {}
+  ws@7.5.16: {}
 
-  ws@8.23.0: {}
+  ws@8.23.4: {}
 
   wsl-utils@0.1.0:
     dependencies:

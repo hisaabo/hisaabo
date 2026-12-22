@@ -18,7 +18,11 @@
 # ONCE backup hooks: /hooks/pre-backup, /hooks/post-restore
 
 # ── Stage 1: Build API ────────────────────────────────────────
-FROM node:22-alpine3.22 AS builder
+# Alpine is pinned (not plain node:22-alpine) because the runtime stage installs
+# postgresql16 from the Alpine repos and Alpine 3.25 no longer has it. Moving
+# past 3.24 means migrating existing /storage/pgdata to a newer PostgreSQL major.
+# Keep both stages on the same tag.
+FROM node:22-alpine3.24 AS builder
 WORKDIR /app
 
 RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
@@ -64,7 +68,7 @@ RUN if grep -q 'Dynamic require of' packages/db/dist/migrate.mjs; then \
     fi
 
 # ── Stage 2: Production runtime ──────────────────────────────
-FROM node:22-alpine3.22 AS runtime
+FROM node:22-alpine3.24 AS runtime
 WORKDIR /app
 
 # ── System deps ──────────────────────────────────────────────
@@ -76,6 +80,7 @@ RUN apk add --no-cache \
       postgresql16-contrib \
       postgresql16-client \
       flock \
+      su-exec \
       curl \
       age \
       openssl \
@@ -127,6 +132,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
     && for b in npm npx pnpm pnpx corepack; do ! command -v "$b" >/dev/null || { echo "FATAL: $b still present" >&2; exit 1; }; done
 
 # ── PostgreSQL config ────────────────────────────────────────
+COPY scripts/postgresql-once.conf /etc/postgresql/once.conf
 COPY scripts/postgresql-wal.conf /etc/postgresql/wal.conf
 COPY scripts/postgresql-tuning.conf /etc/postgresql/tuning.conf
 
@@ -169,8 +175,9 @@ LOCKFILE="/storage/.pg_lock"
 PGDATA="/storage/pgdata"
 SOCKETDIR="/storage/run"
 
-mkdir -p "$SOCKETDIR"
-chown postgres:postgres "$PGDATA" "$SOCKETDIR" 2>/dev/null || true
+# /storage is a volume: a bind mount hides the directories made at build time.
+mkdir -p "$PGDATA" "$SOCKETDIR" /storage/wal_archive /storage/backups
+chown postgres:postgres "$PGDATA" "$SOCKETDIR" /storage/wal_archive 2>/dev/null || true
 
 # Acquire exclusive flock — blocks until the old container releases it
 # This is a KERNEL-LEVEL lock, safe across Docker container PID namespaces
@@ -194,13 +201,12 @@ exec flock "$LOCKFILE" /bin/sh -c '
   echo "[postgres] Starting PostgreSQL..."
   exec su-exec postgres /usr/libexec/postgresql16/postgres \
     -D "$PGDATA" \
+    -c config_file=/etc/postgresql/once.conf \
     -c listen_addresses=127.0.0.1 \
     -c port=5432 \
     -c max_connections=20 \
     -c shared_buffers=128MB \
-    -c unix_socket_directories="$SOCKETDIR" \
-    -c include=/etc/postgresql/wal.conf \
-    -c include=/etc/postgresql/tuning.conf
+    -c unix_socket_directories="$SOCKETDIR"
 '
 PGRUN
 RUN chmod +x /etc/s6-overlay/s6-rc.d/postgres/run
@@ -215,7 +221,11 @@ RUN mkdir -p /etc/s6-overlay/s6-rc.d/postgres-ready/dependencies.d \
     && touch /etc/s6-overlay/s6-rc.d/postgres-ready/dependencies.d/postgres \
     && touch /etc/s6-overlay/s6-rc.d/user/contents.d/postgres-ready
 
-COPY <<'PGREADY' /etc/s6-overlay/s6-rc.d/postgres-ready/up
+# s6-rc parses a oneshot's `up` file as execline, not shell, so it only names
+# the script to run.
+RUN echo "/etc/s6-overlay/scripts/postgres-ready" > /etc/s6-overlay/s6-rc.d/postgres-ready/up
+
+COPY <<'PGREADY' /etc/s6-overlay/scripts/postgres-ready
 #!/bin/sh
 set -e
 SOCKETDIR="/storage/run"
@@ -245,7 +255,7 @@ done
 echo "[pg-ready] WARNING: PostgreSQL not ready after 60s"
 exit 1
 PGREADY
-RUN chmod +x /etc/s6-overlay/s6-rc.d/postgres-ready/up
+RUN chmod +x /etc/s6-overlay/scripts/postgres-ready
 
 # ── s6 service: API ──────────────────────────────────────────
 
@@ -254,16 +264,21 @@ RUN mkdir -p /etc/s6-overlay/s6-rc.d/api/dependencies.d \
     && touch /etc/s6-overlay/s6-rc.d/api/dependencies.d/postgres-ready \
     && touch /etc/s6-overlay/s6-rc.d/user/contents.d/api
 
+# with-contenv: s6 services do not inherit the container's environment.
 COPY <<'APIRUN' /etc/s6-overlay/s6-rc.d/api/run
-#!/bin/sh
+#!/command/with-contenv sh
 set -e
+cd /app # s6 starts services in their own service directory
 SOCKETDIR="/storage/run"
 
 /usr/local/bin/once-pg-auth ensure-secret
-DB_PASSWORD="$(cat /storage/secrets/pg_app_password)"
-DATABASE_URL="postgresql://postgres:${DB_PASSWORD}@/hisaabo?host=$SOCKETDIR"
-export DATABASE_URL
-unset DB_PASSWORD
+# Unix socket: a URL with credentials needs a host, and postgres.js takes the
+# socket directory only from PGHOST. Both it and pg (pg-boss) read PG*.
+PGHOST="$SOCKETDIR"
+PGUSER=postgres
+PGPASSWORD="$(cat /storage/secrets/pg_app_password)"
+DATABASE_URL="postgresql:///hisaabo"
+export PGHOST PGUSER PGPASSWORD DATABASE_URL
 
 # Persistent object storage (item images). /storage is a volume, so fix the
 # ownership at runtime; the API itself never runs as root.
@@ -301,16 +316,21 @@ RUN mkdir -p /etc/s6-overlay/s6-rc.d/worker/dependencies.d \
     && touch /etc/s6-overlay/s6-rc.d/worker/dependencies.d/postgres-ready \
     && touch /etc/s6-overlay/s6-rc.d/user/contents.d/worker
 
+# with-contenv: s6 services do not inherit the container's environment.
 COPY <<'WORKERRUN' /etc/s6-overlay/s6-rc.d/worker/run
-#!/bin/sh
+#!/command/with-contenv sh
 set -e
+cd /app # s6 starts services in their own service directory
 SOCKETDIR="/storage/run"
 
 /usr/local/bin/once-pg-auth ensure-secret
-DB_PASSWORD="$(cat /storage/secrets/pg_app_password)"
-DATABASE_URL="postgresql://postgres:${DB_PASSWORD}@/hisaabo?host=$SOCKETDIR"
-export DATABASE_URL
-unset DB_PASSWORD
+# Unix socket: a URL with credentials needs a host, and postgres.js takes the
+# socket directory only from PGHOST. Both it and pg (pg-boss) read PG*.
+PGHOST="$SOCKETDIR"
+PGUSER=postgres
+PGPASSWORD="$(cat /storage/secrets/pg_app_password)"
+DATABASE_URL="postgresql:///hisaabo"
+export PGHOST PGUSER PGPASSWORD DATABASE_URL
 
 STORAGE_LOCAL_DIR="${STORAGE_LOCAL_DIR:-/storage/objects}"
 export STORAGE_LOCAL_DIR

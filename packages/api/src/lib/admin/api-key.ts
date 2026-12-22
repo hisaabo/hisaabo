@@ -30,7 +30,7 @@ import { createApiKeySchema, revokeApiKeySchema } from "@hisaabo/shared";
 import { emailEq, normalizeEmail } from "../normalize-email.js";
 import { maskEmail, tenantHandle } from "./privacy.js";
 import { logSecurityEvent } from "../logger.js";
-import { deriveOnceDatabaseUrl } from "./login-link.js";
+import { deriveOnceDatabaseEnv } from "./login-link.js";
 
 /** Who the tenant's "API key created" alert says created an operator-issued key. */
 export const OPERATOR_LABEL = "Hisaabo operator";
@@ -437,8 +437,7 @@ export async function runApiKey(
   let opened = false;
   try {
     // ONCE all-in-one image: `docker exec` shells do not inherit DATABASE_URL (see login-link).
-    const onceUrl = deriveOnceDatabaseUrl(process.env);
-    if (onceUrl) process.env.DATABASE_URL = onceUrl;
+    Object.assign(process.env, deriveOnceDatabaseEnv(process.env));
     if (!process.env.CONTROL_DATABASE_URL && !process.env.DATABASE_URL) {
       throw new ApiKeyCommandError("DATABASE_URL is not set. Run this inside the API container (docker compose exec api …), where it is provided.");
     }

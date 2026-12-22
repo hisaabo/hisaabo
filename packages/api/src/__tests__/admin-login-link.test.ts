@@ -9,7 +9,7 @@ import {
   parseLoginLinkArgs,
   createLoginLink,
   resolveLoginLinkBaseUrl,
-  deriveOnceDatabaseUrl,
+  deriveOnceDatabaseEnv,
   runLoginLink,
   ADMIN_LOGIN_LINK_MARKER,
   DEFAULT_TTL_MINUTES,
@@ -155,18 +155,23 @@ describe("createLoginLink", () => {
   });
 });
 
-describe("deriveOnceDatabaseUrl (ONCE all-in-one image)", () => {
+describe("deriveOnceDatabaseEnv (ONCE all-in-one image)", () => {
   const exists = () => true;
 
   it("builds the same unix-socket URL the s6 API run script uses", () => {
-    expect(deriveOnceDatabaseUrl({}, exists, () => "s3cret\n")).toBe("postgresql://postgres:s3cret@/hisaabo?host=/storage/run");
+    expect(deriveOnceDatabaseEnv({}, exists, () => "s3cret\n")).toEqual({
+      DATABASE_URL: "postgresql:///hisaabo",
+      PGHOST: "/storage/run",
+      PGUSER: "postgres",
+      PGPASSWORD: "s3cret",
+    });
   });
 
   it("does nothing when a database URL is already configured or the secret is absent", () => {
-    expect(deriveOnceDatabaseUrl({ DATABASE_URL: "postgres://x" }, exists, () => "pw")).toBeNull();
-    expect(deriveOnceDatabaseUrl({ CONTROL_DATABASE_URL: "postgres://x" }, exists, () => "pw")).toBeNull();
-    expect(deriveOnceDatabaseUrl({}, () => false, () => "pw")).toBeNull();
-    expect(deriveOnceDatabaseUrl({}, exists, () => "  \n")).toBeNull();
+    expect(deriveOnceDatabaseEnv({ DATABASE_URL: "postgres://x" }, exists, () => "pw")).toBeNull();
+    expect(deriveOnceDatabaseEnv({ CONTROL_DATABASE_URL: "postgres://x" }, exists, () => "pw")).toBeNull();
+    expect(deriveOnceDatabaseEnv({}, () => false, () => "pw")).toBeNull();
+    expect(deriveOnceDatabaseEnv({}, exists, () => "  \n")).toBeNull();
   });
 });
 
