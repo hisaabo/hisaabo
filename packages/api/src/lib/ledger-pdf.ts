@@ -39,23 +39,27 @@ export interface LedgerPDFData {
 
 // ── Helpers ────────────────────────────────────────────────────
 
+// Built once: constructing an Intl formatter costs far more than using it, and a ledger formats several cells per row.
+const amountFormatter = new Intl.NumberFormat("en-IN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  timeZone: BUSINESS_TIME_ZONE, // the business-calendar (IST) date, not the server's
+});
+
 function fmt(amount: string | number): string {
   const num = typeof amount === "string" ? parseFloat(amount) : amount;
   if (isNaN(num)) return "0.00";
-  return new Intl.NumberFormat("en-IN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(num);
+  return amountFormatter.format(num);
 }
 
 function fmtDate(d: Date | string): string {
-  const date = d instanceof Date ? d : new Date(d);
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: BUSINESS_TIME_ZONE, // the business-calendar (IST) date, not the server's
-  }).format(date);
+  return dateFormatter.format(d instanceof Date ? d : new Date(d));
 }
 
 // ── PDF Generator ─────────────────────────────────────────────
