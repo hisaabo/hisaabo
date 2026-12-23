@@ -149,8 +149,39 @@ function toPaise(v: string | number): number {
   return Math.round(parseFloat(String(v)) * 100);
 }
 
-function amountsMatch(a: string, b: string): boolean {
-  return Math.abs(toPaise(a) - toPaise(b)) <= PAISE_TOLERANCE;
+/**
+ * Index records by integer paise, so a statement line only looks at the records whose amount is
+ * within PAISE_TOLERANCE of its own instead of scanning (and re-parsing) every record. A large
+ * statement is matched synchronously on the API's event loop, so lines x records matters here.
+ *
+ * The lookup returns records in their original order: within a confidence tier the first record wins.
+ */
+function indexByAmount<T extends { amount: string }>(records: readonly T[]): (amount: string) => readonly T[] {
+  const buckets = new Map<number, Array<{ position: number; record: T }>>();
+  records.forEach((record, position) => {
+    const paise = toPaise(record.amount);
+    if (!Number.isFinite(paise)) return; // an unreadable amount matches nothing
+    const bucket = buckets.get(paise);
+    if (bucket) bucket.push({ position, record });
+    else buckets.set(paise, [{ position, record }]);
+  });
+
+  const cache = new Map<number, readonly T[]>();
+  return (amount) => {
+    const paise = toPaise(amount);
+    let found = cache.get(paise);
+    if (!found) {
+      const near: Array<{ position: number; record: T }> = [];
+      // A Set, not a counting loop: a garbage amount in the file can be Infinity or so large that +1 is a no-op.
+      for (const key of new Set([paise - PAISE_TOLERANCE, paise, paise + PAISE_TOLERANCE])) {
+        if (!(Math.abs(key - paise) <= PAISE_TOLERANCE)) continue;
+        for (const entry of buckets.get(key) ?? []) near.push(entry);
+      }
+      found = near.sort((a, b) => a.position - b.position).map((entry) => entry.record);
+      cache.set(paise, found);
+    }
+    return found;
+  };
 }
 
 function daysDiff(a: Date, b: Date): number {
@@ -181,17 +212,24 @@ export function matchStatementLines(
   const usedExpenses = new Set<string>();
   const usedBankTxns = new Set<string>();
 
+  const paymentsByAmount = indexByAmount(payments);
+  const expensesByAmount = indexByAmount(expenses);
+  const bankTxnsByAmount = indexByAmount(bankTransactions);
+
   return lines.map((line) => {
     const isCredit = toPaise(line.credit) > 0;
     const isDebit = toPaise(line.debit) > 0;
     const lineAmount = isCredit ? line.credit : line.debit;
     const lineDate = line.transactionDate;
+    // Only records with the line's amount: every tier below requires it.
+    const linePayments = isCredit ? paymentsByAmount(lineAmount) : [];
+    const lineExpenses = isDebit ? expensesByAmount(lineAmount) : [];
+    const lineBankTxns = bankTxnsByAmount(lineAmount);
 
     // ── Tier 1: Exact match ──────────────────────────────────────────────────
     if (isCredit) {
-      for (const p of payments) {
+      for (const p of linePayments) {
         if (usedPayments.has(p.id)) continue;
-        if (!amountsMatch(lineAmount, p.amount)) continue;
         if (daysDiff(lineDate, p.paymentDate) > 0.5) continue; // same day
         if (
           line.referenceNumber &&
@@ -205,9 +243,8 @@ export function matchStatementLines(
     }
 
     if (isDebit) {
-      for (const e of expenses) {
+      for (const e of lineExpenses) {
         if (usedExpenses.has(e.id)) continue;
-        if (!amountsMatch(lineAmount, e.amount)) continue;
         if (daysDiff(lineDate, e.expenseDate) > 0.5) continue;
         if (
           line.referenceNumber &&
@@ -221,9 +258,8 @@ export function matchStatementLines(
     }
 
     // Bank transactions (both credit and debit)
-    for (const bt of bankTransactions) {
+    for (const bt of lineBankTxns) {
       if (usedBankTxns.has(bt.id)) continue;
-      if (!amountsMatch(lineAmount, bt.amount)) continue;
       if (daysDiff(lineDate, bt.transactionDate) > 0.5) continue;
       if (
         line.referenceNumber &&
@@ -237,9 +273,8 @@ export function matchStatementLines(
 
     // ── Tier 2: Strong (amount + ≤2 days) ────────────────────────────────────
     if (isCredit) {
-      for (const p of payments) {
+      for (const p of linePayments) {
         if (usedPayments.has(p.id)) continue;
-        if (!amountsMatch(lineAmount, p.amount)) continue;
         if (daysDiff(lineDate, p.paymentDate) <= 2) {
           usedPayments.add(p.id);
           return { lineNumber: line.lineNumber, matchedId: p.id, matchType: "payment", confidence: 0.9, reason: "Strong: amount + within 2 days" };
@@ -248,9 +283,8 @@ export function matchStatementLines(
     }
 
     if (isDebit) {
-      for (const e of expenses) {
+      for (const e of lineExpenses) {
         if (usedExpenses.has(e.id)) continue;
-        if (!amountsMatch(lineAmount, e.amount)) continue;
         if (daysDiff(lineDate, e.expenseDate) <= 2) {
           usedExpenses.add(e.id);
           return { lineNumber: line.lineNumber, matchedId: e.id, matchType: "expense", confidence: 0.9, reason: "Strong: amount + within 2 days" };
@@ -258,9 +292,8 @@ export function matchStatementLines(
       }
     }
 
-    for (const bt of bankTransactions) {
+    for (const bt of lineBankTxns) {
       if (usedBankTxns.has(bt.id)) continue;
-      if (!amountsMatch(lineAmount, bt.amount)) continue;
       if (daysDiff(lineDate, bt.transactionDate) <= 2) {
         usedBankTxns.add(bt.id);
         return { lineNumber: line.lineNumber, matchedId: bt.id, matchType: "bank_transaction", confidence: 0.9, reason: "Strong: amount + within 2 days" };
@@ -273,9 +306,8 @@ export function matchStatementLines(
 
     if (hasNarrationRef) {
       if (isCredit) {
-        for (const p of payments) {
+        for (const p of linePayments) {
           if (usedPayments.has(p.id)) continue;
-          if (!amountsMatch(lineAmount, p.amount)) continue;
           if (narrationMatchesRecord(parsed, p.referenceNumber, undefined)) {
             usedPayments.add(p.id);
             return { lineNumber: line.lineNumber, matchedId: p.id, matchType: "payment", confidence: 0.8, reason: "Narration: parsed reference + amount" };
@@ -284,9 +316,8 @@ export function matchStatementLines(
       }
 
       if (isDebit) {
-        for (const e of expenses) {
+        for (const e of lineExpenses) {
           if (usedExpenses.has(e.id)) continue;
-          if (!amountsMatch(lineAmount, e.amount)) continue;
           if (narrationMatchesRecord(parsed, e.referenceNumber, e.description)) {
             usedExpenses.add(e.id);
             return { lineNumber: line.lineNumber, matchedId: e.id, matchType: "expense", confidence: 0.8, reason: "Narration: parsed reference + amount" };
@@ -297,9 +328,8 @@ export function matchStatementLines(
 
     // ── Tier 4: Partial (amount + ≤7 days) ───────────────────────────────────
     if (isCredit) {
-      for (const p of payments) {
+      for (const p of linePayments) {
         if (usedPayments.has(p.id)) continue;
-        if (!amountsMatch(lineAmount, p.amount)) continue;
         if (daysDiff(lineDate, p.paymentDate) <= 7) {
           usedPayments.add(p.id);
           return { lineNumber: line.lineNumber, matchedId: p.id, matchType: "payment", confidence: 0.7, reason: "Partial: amount + within 7 days" };
@@ -308,9 +338,8 @@ export function matchStatementLines(
     }
 
     if (isDebit) {
-      for (const e of expenses) {
+      for (const e of lineExpenses) {
         if (usedExpenses.has(e.id)) continue;
-        if (!amountsMatch(lineAmount, e.amount)) continue;
         if (daysDiff(lineDate, e.expenseDate) <= 7) {
           usedExpenses.add(e.id);
           return { lineNumber: line.lineNumber, matchedId: e.id, matchType: "expense", confidence: 0.7, reason: "Partial: amount + within 7 days" };

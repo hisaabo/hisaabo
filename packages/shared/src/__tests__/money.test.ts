@@ -15,6 +15,7 @@
 
 import { describe, it, expect } from "vitest";
 import { money } from "../money.js";
+import { formatPaise, toPaiseExact } from "../decimal.js";
 import { splitGstByLine } from "../calc.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -360,5 +361,33 @@ describe("splitGstByLine — the document CGST / SGST is the sum of each line's 
 
   it("no lines, no tax", () => {
     expect(splitGstByLine([])).toEqual({ cgst: "0.00", sgst: "0.00" });
+  });
+});
+
+describe("amount strings: the two-decimal fast path reads exactly what the general path reads", () => {
+  const viaMoney = (v: string) => money.add(v, "0");
+
+  it("agrees with toPaiseExact on every shape of plain decimal", () => {
+    const wholes = ["0", "00", "7", "007", "999", "1234567890123", "9999999999999", "12345678901234"];
+    const fracs = ["", ".0", ".5", ".00", ".05", ".50", ".99", ".005", ".995", ".123"];
+    for (const whole of wholes) for (const frac of fracs) for (const sign of ["", "-"]) for (const pad of ["", " "]) {
+      const text = `${pad}${sign}${whole}${frac}${pad}`;
+      expect(viaMoney(text), text).toBe(formatPaise(toPaiseExact(text)!));
+    }
+  });
+
+  it("negative zero is plain zero", () => {
+    expect(Object.is(money.toNumber("-0.00"), 0)).toBe(true);
+  });
+
+  it("text that only looks like two decimals keeps its old reading", () => {
+    // not plain decimals: parseFloat's reading of the leading number, or zero
+    expect(viaMoney(".50")).toBe("0.50");
+    expect(viaMoney("-.50")).toBe("-0.50");
+    expect(viaMoney("+1.50")).toBe("1.50");
+    expect(viaMoney("1,234.50")).toBe("1.00");
+    expect(viaMoney("1.2.50")).toBe("1.20");
+    expect(viaMoney("--1.50")).toBe("0.00");
+    expect(viaMoney("")).toBe("0.00");
   });
 });

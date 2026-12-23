@@ -103,25 +103,28 @@ export type PDFFormat = "a5" | "a4" | "thermal";
 
 // ── Helpers ────────────────────────────────────────────────────
 
+// Built once: constructing an Intl formatter costs far more than using it, and an invoice formats several cells per line.
+const currencyFormatter = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+});
+
+// The business-calendar date (IST), not the server's: an invoice dated 1 April is stored as
+// 31 March 18:30 UTC and must print as 01 Apr.
+const dateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  timeZone: BUSINESS_TIME_ZONE,
+});
+
 function fmt(amount: string | number): string {
-  const num = typeof amount === "string" ? parseFloat(amount) : amount;
-  return new Intl.NumberFormat("en-IN", {
-    style: "currency",
-    currency: "INR",
-    minimumFractionDigits: 2,
-  }).format(num);
+  return currencyFormatter.format(typeof amount === "string" ? parseFloat(amount) : amount);
 }
 
 export function fmtDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  // The business-calendar date (IST), not the server's: an invoice dated 1 April is stored as
-  // 31 March 18:30 UTC and must print as 01 Apr.
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: BUSINESS_TIME_ZONE,
-  }).format(d);
+  return dateFormatter.format(new Date(dateStr));
 }
 
 // Number to words for Indian billing

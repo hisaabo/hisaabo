@@ -9,11 +9,32 @@ import { divRoundHalfUp, parseDecimal, pow10, toPaiseExact } from "./decimal.js"
 const SCALE = 100; // 2 decimal places
 
 /**
+ * Integer paise of the form every NUMERIC(15,2) column and `fromPaise` produce ("1234.50", "-0.05"),
+ * read digit by digit; null for any other text, which takes the general (BigInt) path. At most 15
+ * digits, so the result is always an exact integer. Reports parse amounts millions of times.
+ */
+function twoDecimalPaise(text: string): number | null {
+  const dot = text.length - 3;
+  const start = text.charCodeAt(0) === 45 /* - */ ? 1 : 0;
+  if (dot <= start || dot - start > 13 || text.charCodeAt(dot) !== 46 /* . */) return null;
+  let paise = 0;
+  for (let i = start; i < text.length; i++) {
+    if (i === dot) continue;
+    const digit = text.charCodeAt(i) - 48;
+    if (!(digit >= 0 && digit <= 9)) return null;
+    paise = paise * 10 + digit;
+  }
+  return start === 1 && paise !== 0 ? -paise : paise; // never -0
+}
+
+/**
  * Parse a string/number to integer paise. A plain decimal STRING is read exactly
  * (BigInt, rounded half-up once); anything else falls back to the old float path.
  */
 function toPaise(value: string | number): number {
   if (typeof value === "string") {
+    const simple = twoDecimalPaise(value);
+    if (simple !== null) return simple;
     const exact = toPaiseExact(value);
     if (exact !== null) return Number(exact);
   }
