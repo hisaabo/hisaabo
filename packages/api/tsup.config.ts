@@ -44,4 +44,11 @@ export default defineConfig([
     outDir: "dist/bin",
     ...shared,
   },
+  // Read-only report of records left behind by fixed data bugs
+  // (docs/affected-records-report.md): `node packages/api/dist/bin/affected-records.js`
+  {
+    entry: ["src/bin/affected-records.ts"],
+    outDir: "dist/bin",
+    ...shared,
+  },
 ]);

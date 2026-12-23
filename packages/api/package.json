@@ -17,6 +17,7 @@
     "maintenance": "tsx src/bin/maintenance.ts",
     "admin": "tsx src/bin/admin.ts",
     "ops": "tsx src/bin/ops.ts",
+    "affected-records": "tsx src/bin/affected-records.ts",
     "build:ops": "pnpm --filter @hisaabo/ops build && rm -rf dist/ops-public && cp -r ../../apps/ops/dist dist/ops-public"
   },
   "dependencies": {
