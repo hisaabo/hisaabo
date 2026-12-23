@@ -284,6 +284,9 @@ jobs:
           src/__tests__/import-dates-ist
           src/__tests__/invoice-to
           src/__tests__/invoice-pdf-same-state
+          src/__tests__/invoice-pdf-helpers
+          src/__tests__/export-timestamps
+          src/__tests__/integration/selfExportImport
           src/__tests__/tally-xml-export
           src/__tests__/tds-sections
 
