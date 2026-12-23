@@ -3,7 +3,7 @@
  * background jobs, skipped recurring invoices on return, and the owner reminders.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { controlDb, getTenantDb, invoices, recurringInvoiceRuns, recurringInvoiceTemplates, tenants, users } from "@hisaabo/db";
 
 const visits = vi.hoisted(() => ({ ids: [] as string[] }));
@@ -201,16 +201,42 @@ describe("owner reminders", () => {
     expect(send.mock.calls[0]![1].body).toContain("31 days");
   });
 
-  it("sends three reminders 30 days apart, then stops", async () => {
-    const { tenant } = await idleOrg(30);
-    for (let n = 1; n <= 5; n++) {
+  /** Moves the organization `days` into the future by ageing its timestamps. */
+  async function pass(id: string, days: number) {
+    await controlDb.update(tenants).set({
+      lastActivityAt: sql`${tenants.lastActivityAt} - make_interval(days => ${days})`,
+      inactiveReminderNextAt: sql`${tenants.inactiveReminderNextAt} - make_interval(days => ${days})`,
+    }).where(eq(tenants.id, id));
+  }
+
+  it("sends weekly from day 30, three at most", async () => {
+    const { tenant } = await idleOrg(29);
+    const sentOn: number[] = [];
+    for (let day = 29; day <= 120; day++) {
+      const before = send.mock.calls.length;
       await sendInactivityReminders();
-      await sendInactivityReminders(); // the next hourly tick sends nothing
-      expect(send).toHaveBeenCalledTimes(Math.min(n, 3));
-      await controlDb.update(tenants)
-        .set({ lastActivityAt: daysAgo(30 * (n + 1)), inactiveReminderNextAt: daysAgo(0.01) })
-        .where(eq(tenants.id, tenant.id));
+      if (send.mock.calls.length > before) sentOn.push(day);
+      await pass(tenant.id, 1);
     }
+    expect(sentOn).toEqual([30, 37, 44]);
+  });
+
+  it("starts over when someone returns and the organization goes idle again", async () => {
+    const { owner, tenant } = await idleOrg(30);
+    for (let week = 0; week < 5; week++) {
+      await sendInactivityReminders();
+      await pass(tenant.id, 7);
+    }
+    expect(send).toHaveBeenCalledTimes(3);
+
+    touchTenantActivity(tenant.id, owner.id);
+    await vi.waitFor(async () => expect((await row(tenant.id)).inactiveReminderCount).toBe(0));
+    await pass(tenant.id, 29);
+    await sendInactivityReminders();
+    expect(send).toHaveBeenCalledTimes(3);
+    await pass(tenant.id, 1);
+    await sendInactivityReminders();
+    expect(send).toHaveBeenCalledTimes(4);
   });
 
   it("concurrent replicas send one reminder", async () => {

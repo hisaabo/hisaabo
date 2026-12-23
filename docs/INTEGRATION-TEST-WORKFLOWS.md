@@ -2480,8 +2480,8 @@ STEP 4: Backup hook
 STEP 5: Restore hook
   ACTION: Execute /hooks/post-restore inside container
   ASSERT:
-    - Database dropped and recreated
-    - Dump restored
+    - API and worker stopped, dump restored and swapped in, both started again
+    - Automated, also for a restore before boot: scripts/test-once-restore.sh
 ```
 
 ---
