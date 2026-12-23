@@ -290,7 +290,7 @@ export function registerAutomatedInvoiceTools(server: ToolServer, client: Hisaab
     "automated_invoice_history",
     [
       "Get the execution history for a recurring invoice template.",
-      "Shows each run with its status (success, failed, skipped_limit), the generated invoice ID, and any error messages.",
+      "Shows each run with its status (success, failed, skipped_limit, skipped_inactive), the generated invoice ID, and any error messages.",
       "Results are paginated — use the 'page' parameter to fetch older entries.",
     ].join(" "),
     {

@@ -165,6 +165,8 @@ Automated invoice generation from recurring templates. Templates define a party,
 
 **Plan limits**: Free plan allows 5 successful runs/month/business. Exceeded runs are recorded as `skipped_limit`.
 
+**Inactive organizations** (`MULTI_TENANT=true` only; `lib/tenant-inactivity-policy.ts`): after 7 days without a signed-in request, an organization's recurring invoices, collection reminders and idempotency sweep pause, and the notification dispatcher visits it hourly instead of on every full sweep. API key calls do not count as activity. When someone returns, recurring invoices that came due during the pause are recorded as `skipped_inactive` and the template continues with its next date. Verified owners get an email after about 30, 60 and 90 idle days (needs `RESEND_API_KEY`). Self-hosted installs are exempt.
+
 **Suggestions engine**: Analyzes last 2 months of invoices, detects median interval + coefficient of variation for top 20 parties. Returns suggested frequency, median amount, and invoice count.
 
 ### Import

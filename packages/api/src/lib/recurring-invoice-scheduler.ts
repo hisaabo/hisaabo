@@ -23,9 +23,24 @@ import {
   recurringInvoiceTemplates,
   recurringInvoiceRuns,
 } from "@hisaabo/db";
-import { generateInvoiceInTx, isScheduleFinished, toTemplateRow, computeNextRunDate, templateAnchor } from "./recurring-invoice-generator.js";
+import {
+  generateInvoiceInTx,
+  isScheduleFinished,
+  toTemplateRow,
+  computeNextRunDate,
+  templateAnchor,
+  type TenantTx,
+} from "./recurring-invoice-generator.js";
 import { RECURRING_RUNS_PER_MONTH_FREE } from "./plan-limits.js";
 import { businessYearMonth, businessMonthStart, businessDateOf } from "@hisaabo/shared";
+
+import {
+  inactivityPolicyColumns,
+  isInPauseWindow,
+  pauseWindowOf,
+  shouldPauseTenantAutomation,
+  type PauseWindow,
+} from "./tenant-inactivity-policy.js";
 
 const TICK_MS = 60_000; // 60 seconds
 const MAX_CATCHUP = 12; // Max invoices per template per tick to prevent runaway loops
@@ -46,13 +61,14 @@ async function tick() {
       await processDueTemplates(db);
     } else {
       const activeTenants = await controlDb
-        .select({ id: tenants.id })
+        .select({ id: tenants.id, ...inactivityPolicyColumns })
         .from(tenants)
         .where(eq(tenants.status, "active"));
 
       for (const tenant of activeTenants) {
+        if (shouldPauseTenantAutomation(tenant.lastActivityAt)) continue;
         try {
-          await withDedicatedTenantDb(tenant.id, (db) => processDueTemplates(db));
+          await withDedicatedTenantDb(tenant.id, (db) => processDueTemplates(db, pauseWindowOf(tenant)));
         } catch (err) {
           console.error(`[recurring-scheduler] tenant ${tenant.id} error:`, err);
         }
@@ -87,7 +103,7 @@ function isOccurrenceConflict(err: unknown): boolean {
  * Returns true when the template may have another occurrence due right now
  * (catch-up), false to stop.
  */
-async function processOccurrence(db: SchedulerDb, templateId: string): Promise<boolean> {
+async function processOccurrence(db: SchedulerDb, templateId: string, paused: PauseWindow | null): Promise<boolean> {
   const claimed: { tpl?: typeof recurringInvoiceTemplates.$inferSelect } = {};
   try {
     return await db.transaction(async (tx) => {
@@ -109,6 +125,8 @@ async function processOccurrence(db: SchedulerDb, templateId: string): Promise<b
           .where(eq(recurringInvoiceTemplates.id, tpl.id));
         return false;
       }
+
+      if (paused && isInPauseWindow(tpl.nextRunDate, paused)) return skipPausedOccurrences(tx, tpl, paused);
 
       // the plan limit counts runs in the current calendar month on the business (IST) calendar
       const { year: nowYear, month: nowMonth } = businessYearMonth(new Date());
@@ -191,6 +209,41 @@ async function processOccurrence(db: SchedulerDb, templateId: string): Promise<b
 }
 
 /**
+ * The template came due while its organization was paused for inactivity: record
+ * every occurrence inside the pause as `skipped_inactive` and move the template
+ * past them, without billing any. Runs in the caller's transaction, under the
+ * template's row lock. Returns true when an occurrence after the pause is due now.
+ */
+async function skipPausedOccurrences(
+  tx: TenantTx,
+  tpl: typeof recurringInvoiceTemplates.$inferSelect,
+  paused: PauseWindow,
+): Promise<boolean> {
+  const anchor = templateAnchor(tpl);
+  const skipped: Date[] = [];
+  let next = tpl.nextRunDate;
+  let finished = false;
+  while (!finished && isInPauseWindow(next, paused)) {
+    skipped.push(next);
+    const following = computeNextRunDate(next, tpl.frequency, tpl.customIntervalDays, anchor);
+    if (following.getTime() <= next.getTime()) throw new Error(`Recurring schedule does not advance: ${tpl.frequency}`);
+    next = following;
+    finished = isScheduleFinished({ ...toTemplateRow(tpl), nextRunDate: next });
+  }
+  await tx.insert(recurringInvoiceRuns).values(skipped.map((scheduledFor) => ({
+    templateId: tpl.id,
+    businessId: tpl.businessId,
+    status: "skipped_inactive" as const,
+    errorMessage: "Skipped: automation was paused because nobody signed in to the organization",
+    scheduledFor,
+  })));
+  await tx.update(recurringInvoiceTemplates)
+    .set({ nextRunDate: next, status: finished ? "completed" : undefined, updatedAt: new Date() })
+    .where(eq(recurringInvoiceTemplates.id, tpl.id));
+  return !finished && next.getTime() <= Date.now();
+}
+
+/**
  * The occurrence `claimedOccurrence` of a template could not be consumed because a run for it is already
  * recorded (`recurring_run_occurrence_uniq`). Looks at the template again under its row lock (waiting for
  * a concurrent runner to commit): if it has moved on, that runner consumed the occurrence and all is well;
@@ -251,7 +304,8 @@ async function alreadyRecordedFailure(
   }
 }
 
-export async function processDueTemplates(db: SchedulerDb) {
+/** `paused`: the organization's last inactivity pause; occurrences due inside it are skipped, not billed. */
+export async function processDueTemplates(db: SchedulerDb, paused: PauseWindow | null = null) {
   // Unlocked peek at what is due; each template is then claimed under its own
   // row lock (processOccurrence), which is what excludes concurrent runners.
   const due = await db.select({ id: recurringInvoiceTemplates.id })
@@ -265,7 +319,7 @@ export async function processDueTemplates(db: SchedulerDb) {
 
   for (const { id } of due) {
     for (let catchup = 0; catchup < MAX_CATCHUP; catchup++) {
-      if (!(await processOccurrence(db, id))) break;
+      if (!(await processOccurrence(db, id, paused))) break;
     }
   }
 }

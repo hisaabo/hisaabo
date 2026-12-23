@@ -1,0 +1,1 @@
+ALTER TYPE "public"."recurring_run_status" ADD VALUE 'skipped_inactive';
