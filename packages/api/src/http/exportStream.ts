@@ -63,34 +63,15 @@ function buildSnakeToCamelMap(drizzleTable: object): Map<string, string> {
  */
 const PG_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
 
-function normalizeTimestamp(value: string): string {
-  // Postgres native timestamp formats:
-  //   "2026-04-15 19:58:10.71393+00"     (timestamptz, UTC)
-  //   "2026-04-15 19:58:10.71393+05:30"  (timestamptz, IST)
+export function normalizeTimestamp(value: string): string {
+  // Postgres writes the offset of the session's time zone, without minutes when it
+  // is a whole number of hours:
+  //   "2026-04-15 19:58:10.71393+00", "2026-04-15 12:58:10.71393-07"
+  //   "2026-04-15 19:58:10.71393+05:30"
   //   "2026-04-15 19:58:10.71393"        (timestamp without tz)
-  //
-  // Step 1: replace the space separator with 'T'
-  let iso = value.replace(" ", "T");
-  // Step 2: fix short timezone offsets like "+00" or "-05:30 absent colon"
-  // The regex matches an offset at the end like "+00" or "+0530" (no colon).
-  // We need to ensure the format is "+HH:MM" for Date parsing.
-  iso = iso.replace(/([+-]\d{2})(?::?\d{2})?$/, (match, hours, rest) => {
-    if (rest === undefined) {
-      // "+00" → "+00:00"
-      return `${hours}:00`;
-    }
-    // If it's already "+05:30" or "+0530", normalize
-    if (match.includes(":")) return match;
-    // "+0530" → "+05:30"
-    return `${hours}:${match.slice(-2)}`;
-  });
-  // Also handle bare "+00" without minutes
-  const d = new Date(iso);
-  if (!isNaN(d.getTime())) {
-    return d.toISOString();
-  }
+  const d = new Date(value.replace(" ", "T").replace(/([+-]\d{2})$/, "$1:00"));
   // Fallback: return as-is (should not happen for well-formed timestamps)
-  return value;
+  return isNaN(d.getTime()) ? value : d.toISOString();
 }
 
 // ── Row serializer ────────────────────────────────────────────────────────────
