@@ -23,7 +23,7 @@ import {
   recurringInvoiceTemplates,
   recurringInvoiceRuns,
 } from "@hisaabo/db";
-import { generateInvoiceInTx, toTemplateRow, computeNextRunDate, templateAnchor } from "./recurring-invoice-generator.js";
+import { generateInvoiceInTx, isScheduleFinished, toTemplateRow, computeNextRunDate, templateAnchor } from "./recurring-invoice-generator.js";
 import { RECURRING_RUNS_PER_MONTH_FREE } from "./plan-limits.js";
 import { businessYearMonth, businessMonthStart, businessDateOf } from "@hisaabo/shared";
 
@@ -101,6 +101,14 @@ async function processOccurrence(db: SchedulerDb, templateId: string): Promise<b
         .for("update", { skipLocked: true });
       if (!tpl) return false; // no longer due, or another runner holds the lock
       claimed.tpl = tpl;
+
+      // The end date or maximum may have been lowered since the last run: close it unbilled.
+      if (isScheduleFinished(toTemplateRow(tpl))) {
+        await tx.update(recurringInvoiceTemplates)
+          .set({ status: "completed", updatedAt: new Date() })
+          .where(eq(recurringInvoiceTemplates.id, tpl.id));
+        return false;
+      }
 
       // the plan limit counts runs in the current calendar month on the business (IST) calendar
       const { year: nowYear, month: nowMonth } = businessYearMonth(new Date());

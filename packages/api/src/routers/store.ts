@@ -2,11 +2,12 @@ import { eq, and, ilike, sql, desc, gte, lte, inArray, or, isNull } from "drizzl
 import { z } from "zod";
 import { businesses, items, itemVariants, storeOrders, invoices, invoiceItems } from "@hisaabo/db";
 import { paginationSchema, isReservedStoreSlug, checkStoreSlugReserved } from "@hisaabo/shared";
-import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
+import { router, viewerProcedure, memberProcedure, adminProcedure, type TenantDatabase } from "../trpc.js";
 import { TRPCError } from "@trpc/server";
 import { requireCan } from "../lib/permissions.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { isSmsConfigured } from "../lib/sms.js";
+import { assertNoPaymentsOrActiveIrn } from "../lib/invoice-unlink-guard.js";
 import { applyStockDeltas } from "../lib/stock-adjust.js";
 import { cacheBus } from "../lib/cache/bus.js";
 import {
@@ -20,6 +21,25 @@ import { logger } from "../lib/logger.js";
 
 const SLUG_TAKEN_MESSAGE = "This store URL is already taken. Please choose a different one.";
 const SLUG_SET_ONCE_MESSAGE = "Your store link can only be set once.";
+
+type Tx = Parameters<Parameters<TenantDatabase["transaction"]>[0]>[0];
+type OrderInvoice = typeof invoices.$inferSelect;
+
+/** The order's linked invoice, locked (after the order row), or undefined when it has none. */
+async function lockOrderInvoice(
+  tx: Tx,
+  order: { invoiceId: string | null; businessId: string },
+): Promise<OrderInvoice | undefined> {
+  if (!order.invoiceId) return undefined;
+  const [invoice] = await tx.select().from(invoices)
+    .where(and(eq(invoices.id, order.invoiceId), eq(invoices.businessId, order.businessId)))
+    .for("update");
+  return invoice;
+}
+
+function isLive(invoice: OrderInvoice | undefined): invoice is OrderInvoice {
+  return !!invoice && !invoice.deletedAt && invoice.status !== "cancelled";
+}
 
 /**
  * Set-once rule for the public store slug. Must be evaluated on the current
@@ -527,13 +547,22 @@ export const storeRouter = router({
             eq(storeOrders.id, input.orderId),
             eq(storeOrders.businessId, ctx.businessId),
           ))
-          .limit(1);
+          .limit(1)
+          .for("update");
 
         if (!order) throw new TRPCError({ code: "NOT_FOUND", message: "Order not found" });
         if (order.status !== "pending") {
           throw new TRPCError({
             code: "BAD_REQUEST",
             message: `Cannot confirm an order with status "${order.status}"`,
+          });
+        }
+
+        const invoice = await lockOrderInvoice(tx, order);
+        if (order.invoiceId && !isLive(invoice)) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "The invoice of this order was cancelled and its stock returned. Cancel the order instead.",
           });
         }
 
@@ -546,11 +575,12 @@ export const storeRouter = router({
           })
           .where(eq(storeOrders.id, input.orderId));
 
-        // Update linked invoice from draft → sent
-        if (order.invoiceId) {
+        // Update linked invoice from draft → sent. One that has moved on (a payment made it
+        // partial or paid) keeps its status.
+        if (invoice && (invoice.status === "draft" || invoice.status === "unfulfilled")) {
           await tx.update(invoices)
             .set({ status: "sent", updatedAt: new Date() })
-            .where(eq(invoices.id, order.invoiceId));
+            .where(eq(invoices.id, invoice.id));
         }
 
         return { success: true, orderId: input.orderId };
@@ -582,6 +612,12 @@ export const storeRouter = router({
           });
         }
 
+        // An invoice with payments or a live IRN cannot be cancelled here either. One that was
+        // already cancelled or deleted has given its stock back: only the order is left to close.
+        const invoice = await lockOrderInvoice(tx, order);
+        const cancelInvoice = isLive(invoice);
+        if (cancelInvoice) await assertNoPaymentsOrActiveIrn(tx, "cancel", invoice);
+
         // Update order status
         await tx.update(storeOrders)
           .set({
@@ -593,22 +629,22 @@ export const storeRouter = router({
           .where(eq(storeOrders.id, input.orderId));
 
         // Cancel linked invoice
-        if (order.invoiceId) {
+        if (cancelInvoice) {
           await tx.update(invoices)
             .set({ status: "cancelled", updatedAt: new Date() })
-            .where(eq(invoices.id, order.invoiceId));
+            .where(eq(invoices.id, invoice.id));
 
           // Put back the stock the order decremented at placement. Mirrors the
           // decrement in POST /store/:slug/order (server.ts): variant lines
           // restore the variant's stock, others restore quantity * conversion
-          // factor on the item. The order can only reach "cancelled" once
-          // (guarded above), so this runs at most once per order.
+          // factor on the item. The invoice is locked and still live, so this
+          // runs at most once per invoice.
           const lines = await tx.select({
             itemId: invoiceItems.itemId,
             variantId: invoiceItems.variantId,
             quantity: invoiceItems.quantity,
             conversionFactor: invoiceItems.conversionFactor,
-          }).from(invoiceItems).where(eq(invoiceItems.invoiceId, order.invoiceId));
+          }).from(invoiceItems).where(eq(invoiceItems.invoiceId, invoice.id));
 
           await applyStockDeltas(tx, lines.map((li) => ({ ...li, sign: 1 })));
         }
@@ -625,22 +661,26 @@ export const storeRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "update", "Store");
 
-      const [order] = await ctx.db.select({ id: storeOrders.id, status: storeOrders.status })
-        .from(storeOrders)
-        .where(and(
-          eq(storeOrders.id, input.orderId),
-          eq(storeOrders.businessId, ctx.businessId),
-        ))
-        .limit(1);
+      await ctx.db.transaction(async (tx) => {
+        // Locked, so an overlapping cancel is waited for and then refused below.
+        const [order] = await tx.select({ id: storeOrders.id, status: storeOrders.status })
+          .from(storeOrders)
+          .where(and(
+            eq(storeOrders.id, input.orderId),
+            eq(storeOrders.businessId, ctx.businessId),
+          ))
+          .for("update")
+          .limit(1);
 
-      if (!order) throw new TRPCError({ code: "NOT_FOUND", message: "Order not found" });
-      if (order.status === "cancelled") {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Cannot update a cancelled order" });
-      }
+        if (!order) throw new TRPCError({ code: "NOT_FOUND", message: "Order not found" });
+        if (order.status === "cancelled") {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Cannot update a cancelled order" });
+        }
 
-      await ctx.db.update(storeOrders)
-        .set({ status: input.status, updatedAt: new Date() })
-        .where(eq(storeOrders.id, input.orderId));
+        await tx.update(storeOrders)
+          .set({ status: input.status, updatedAt: new Date() })
+          .where(eq(storeOrders.id, input.orderId));
+      });
 
       return { success: true, status: input.status };
     }),

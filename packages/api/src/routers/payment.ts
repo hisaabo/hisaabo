@@ -9,6 +9,7 @@ import { logAudit } from "../lib/audit.js";
 import { claimIdempotencyKey, completeIdempotencyKey, replayedRecordGone } from "../lib/idempotency.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
+import { releaseStatementMatches } from "../lib/statement-matches.js";
 import { processGatewayPayment, reverseGatewayPayment } from "../lib/gateway.js";
 import { ensureTdsReceivableAccount, findEffectiveTdsSection } from "../lib/tds-sections.js";
 import { emitNotificationEvent, withNotificationSavepoint } from "../lib/notifications/index.js";
@@ -966,7 +967,7 @@ export const paymentRouter = router({
         }
 
         // Reverse gateway operations before the main bank txn reversal
-        await reverseGatewayPayment(tx, {
+        const removed = await reverseGatewayPayment(tx, {
           businessId: ctx.businessId,
           paymentId: payment.id,
         });
@@ -1004,12 +1005,13 @@ export const paymentRouter = router({
                 .where(eq(bankAccounts.id, payment.bankAccountId));
 
               // Delete the associated bank transaction
-              await tx.delete(bankTransactions).where(
+              const deletedTxns = await tx.delete(bankTransactions).where(
                 and(
                   eq(bankTransactions.referenceType, "payment"),
                   eq(bankTransactions.referenceId, payment.id)
                 )
-              );
+              ).returning({ id: bankTransactions.id });
+              removed.bankTransactionIds.push(...deletedTxns.map((t) => t.id));
             }
           }
         }
@@ -1018,6 +1020,7 @@ export const paymentRouter = router({
         await tx.update(payments)
           .set({ deletedAt: new Date() })
           .where(eq(payments.id, input.id));
+        await releaseStatementMatches(tx, ctx.businessId, { paymentIds: [payment.id], ...removed });
         return { success: true, payment };
       });
 

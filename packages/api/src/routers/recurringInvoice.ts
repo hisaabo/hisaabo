@@ -10,7 +10,7 @@ import {
 import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
 import { requireCan } from "../lib/permissions.js";
 import { logAudit } from "../lib/audit.js";
-import { generateInvoiceFromTemplate, computeNextRunDate, templateAnchor } from "../lib/recurring-invoice-generator.js";
+import { generateInvoiceFromTemplate, computeNextRunDate, isScheduleFinished, SCHEDULE_FINISHED_MESSAGE, templateAnchor } from "../lib/recurring-invoice-generator.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
 import { businessYearMonth, businessMonthStart } from "@hisaabo/shared";
 
@@ -240,38 +240,49 @@ export const recurringInvoiceRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "update", "RecurringInvoice");
 
-      // Where it carries on from (see below)
-      const [tpl] = await ctx.db.select({
-        id: recurringInvoiceTemplates.id,
-        frequency: recurringInvoiceTemplates.frequency,
-        customIntervalDays: recurringInvoiceTemplates.customIntervalDays,
-        status: recurringInvoiceTemplates.status,
-        startDate: recurringInvoiceTemplates.startDate,
-        createdAt: recurringInvoiceTemplates.createdAt,
-        nextRunDate: recurringInvoiceTemplates.nextRunDate,
-      }).from(recurringInvoiceTemplates)
-        .where(and(
-          eq(recurringInvoiceTemplates.id, input.id),
-          eq(recurringInvoiceTemplates.businessId, ctx.businessId),
-        ))
-        .limit(1);
-      if (!tpl) throw new TRPCError({ code: "NOT_FOUND" });
-      if (tpl.status !== "paused") throw new TRPCError({ code: "BAD_REQUEST", message: "Template is not paused" });
+      const updated = await ctx.db.transaction(async (tx) => {
+        // Where it carries on from (see below). Locked, so a "Run now" that is just finishing
+        // the schedule is waited for, and its result is what is checked.
+        const [tpl] = await tx.select({
+          id: recurringInvoiceTemplates.id,
+          frequency: recurringInvoiceTemplates.frequency,
+          customIntervalDays: recurringInvoiceTemplates.customIntervalDays,
+          status: recurringInvoiceTemplates.status,
+          startDate: recurringInvoiceTemplates.startDate,
+          createdAt: recurringInvoiceTemplates.createdAt,
+          nextRunDate: recurringInvoiceTemplates.nextRunDate,
+          endDate: recurringInvoiceTemplates.endDate,
+          maxRuns: recurringInvoiceTemplates.maxRuns,
+          totalRuns: recurringInvoiceTemplates.totalRuns,
+        }).from(recurringInvoiceTemplates)
+          .where(and(
+            eq(recurringInvoiceTemplates.id, input.id),
+            eq(recurringInvoiceTemplates.businessId, ctx.businessId),
+          ))
+          .for("update")
+          .limit(1);
+        if (!tpl) throw new TRPCError({ code: "NOT_FOUND" });
+        if (tpl.status !== "paused") throw new TRPCError({ code: "BAD_REQUEST", message: "Template is not paused" });
 
-      // A template that was paused past its run date must not fire the missed runs in a burst, so its next
-      // run is the first one after now, on its own schedule (the anchor's, when it has one). A next run
-      // date that is ALREADY in the future is kept as it is: "Run now" consumes the next occurrence early
-      // and moves it on, and recomputing from now would hand the occurrences it consumed back to the
-      // scheduler, which would bill them a second time (or be refused by the one-run-per-occurrence
-      // index and leave the template stuck).
-      const now = new Date();
-      const nextRunDate = tpl.nextRunDate.getTime() > now.getTime()
-        ? tpl.nextRunDate
-        : computeNextRunDate(now, tpl.frequency, tpl.customIntervalDays, templateAnchor(tpl));
-      const [updated] = await ctx.db.update(recurringInvoiceTemplates)
-        .set({ status: "active", nextRunDate, updatedAt: new Date() })
-        .where(eq(recurringInvoiceTemplates.id, input.id))
-        .returning();
+        // A template that was paused past its run date must not fire the missed runs in a burst, so its next
+        // run is the first one after now, on its own schedule (the anchor's, when it has one). A next run
+        // date that is ALREADY in the future is kept as it is: "Run now" consumes the next occurrence early
+        // and moves it on, and recomputing from now would hand the occurrences it consumed back to the
+        // scheduler, which would bill them a second time (or be refused by the one-run-per-occurrence
+        // index and leave the template stuck).
+        const now = new Date();
+        const nextRunDate = tpl.nextRunDate.getTime() > now.getTime()
+          ? tpl.nextRunDate
+          : computeNextRunDate(now, tpl.frequency, tpl.customIntervalDays, templateAnchor(tpl));
+        if (isScheduleFinished({ ...tpl, nextRunDate })) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: SCHEDULE_FINISHED_MESSAGE });
+        }
+        const [row] = await tx.update(recurringInvoiceTemplates)
+          .set({ status: "active", nextRunDate, updatedAt: new Date() })
+          .where(eq(recurringInvoiceTemplates.id, input.id))
+          .returning();
+        return row;
+      });
 
       logAudit(ctx.db, {
         businessId: ctx.businessId,

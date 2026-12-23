@@ -1,7 +1,7 @@
 import { eq, and, sql, desc, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getTenantDb, type TenantDatabase, invoices, invoiceItems, items, itemVariants, businesses, parties, shipments, itcLedgerEntries, eInvoiceConfigs } from "@hisaabo/db";
-import { createInvoiceSchema, idempotencyInputSchema, updateInvoiceStatusSchema, paginationSchema, documentTypes, invoiceChargeSchema, invoiceLineItemSchema, calcLineItem, calcInvoiceTotals, splitDocumentGst, validateInvoiceTotals, isRoundOffWithinBound, MAX_ROUND_OFF, checkInvoiceStatusTransition, checkInvoiceDeleteAllowed, canCreateDocumentType, SELLER_PURCHASE_DENIED_MESSAGE, money } from "@hisaabo/shared";
+import { getTenantDb, type TenantDatabase, invoices, invoiceItems, items, itemVariants, businesses, parties, shipments, eInvoiceConfigs } from "@hisaabo/db";
+import { createInvoiceSchema, idempotencyInputSchema, updateInvoiceStatusSchema, paginationSchema, documentTypes, invoiceChargeSchema, invoiceLineItemSchema, calcLineItem, calcInvoiceTotals, validateInvoiceTotals, isRoundOffWithinBound, MAX_ROUND_OFF, checkInvoiceStatusTransition, checkInvoiceDeleteAllowed, canCreateDocumentType, SELLER_PURCHASE_DENIED_MESSAGE, money } from "@hisaabo/shared";
 import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
 import { TRPCError } from "@trpc/server";
 import { requireCan } from "../lib/permissions.js";
@@ -10,6 +10,7 @@ import { claimIdempotencyKey, completeIdempotencyKey, replayedRecordGone } from 
 import { applyDocumentCancel, applyInvoiceCancel, reverseDocumentEffects, staleEInvoiceErrorPatch } from "../lib/invoice-cancel.js";
 import { DOCUMENT_STOCK_EFFECT } from "../lib/document-stock-reversal.js";
 import { assertNoPaymentsOrActiveIrn } from "../lib/invoice-unlink-guard.js";
+import { recordPurchaseInvoiceItc, syncPurchaseInvoiceItc } from "../lib/itc-invoice-entry.js";
 import { assertTotalCoversPaid, statusAfterTotalChange } from "../lib/invoice-total-change.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
@@ -19,9 +20,7 @@ import { mapInvoiceToIRP, foreignPartyReason } from "../lib/invoice-to-irp.js";
 import { applyStockDeltas } from "../lib/stock-adjust.js";
 import { decryptEInvoiceConfig } from "../lib/field-encryption.js";
 import { isPurchaseReversal, recordPurchaseReversalItc, removePurchaseReversalItc } from "../lib/itc-reversal-entries.js";
-import { isIntraStateSupply } from "../lib/gst-split.js";
 import { supplyKind } from "@hisaabo/shared";
-import { gstReturnPeriodOf } from "../lib/gst-period.js";
 
 /** A create response that carries a replay marker only when the caller sent an idempotencyKey. */
 type WithReplayFlag<T> = T & { idempotentReplay?: boolean };
@@ -437,46 +436,7 @@ export const invoiceRouter = router({
 
       // Auto-create ITC (Input Tax Credit) ledger entry for purchase invoices
       // with GST. ITC is not available for composition scheme businesses.
-      if (input.type === "purchase" && parseFloat(totals.taxTotal) > 0) {
-        const [bizForItc] = await tx.select({
-          gstRegistrationType: businesses.gstRegistrationType,
-          gstin: businesses.gstin,
-          stateCode: businesses.stateCode,
-          state: businesses.state,
-        }).from(businesses).where(eq(businesses.id, ctx.businessId)).limit(1);
-
-        if (bizForItc?.gstRegistrationType !== "composition") {
-          const invoiceDate = input.invoiceDate ? new Date(input.invoiceDate) : new Date();
-          const returnPeriod = gstReturnPeriodOf(invoiceDate);
-
-          // The same test GSTR-3B and a purchase return's ITC entry use (state codes, then names)
-          const sameState = isIntraStateSupply(bizForItc, partyCheck);
-
-          // The one CGST/SGST split (per line, odd paisa to CGST: the e-invoice rule), shared with
-          // the ledger and the GST returns
-          let cgst = "0";
-          let sgst = "0";
-          let igst = "0";
-
-          if (sameState) {
-            [cgst, sgst] = splitDocumentGst(totals.taxTotal, processedItems.map((li) => li.taxAmount));
-          } else {
-            igst = money.add(totals.taxTotal, "0");
-          }
-
-          await tx.insert(itcLedgerEntries).values({
-            businessId: ctx.businessId,
-            invoiceId: invoice.id,
-            returnPeriod,
-            status: "available",
-            cgst,
-            sgst,
-            igst,
-            cess: "0",
-            isReverseCharge: input.isReverseCharge ?? false,
-          });
-        }
-      }
+      await recordPurchaseInvoiceItc(tx, invoice, processedItems.map((li) => li.taxAmount));
 
       await completeIdempotencyKey(tx, claim, invoice.id);
       return { replayed: false as const, invoice };
@@ -1046,6 +1006,14 @@ export const invoiceRouter = router({
           .set(updates)
           .where(eq(invoices.id, input.id))
           .returning();
+
+        // A purchase invoice's ITC entry follows its saved tax, party and date.
+        if (result && result.type === "purchase" && result.documentType === "invoice") {
+          const savedLines = await tx.select({ taxAmount: invoiceItems.taxAmount })
+            .from(invoiceItems)
+            .where(eq(invoiceItems.invoiceId, result.id));
+          await syncPurchaseInvoiceItc(tx, result, savedLines.map((l) => l.taxAmount), existing.taxAmount);
+        }
 
         // A purchase-side reversal's negative ITC entry carries its tax, party and date: record it
         // again from the saved document so an edit never leaves it stale.

@@ -4,6 +4,7 @@
  */
 
 import { eq, and, inArray } from "drizzle-orm";
+import { TRPCError } from "@trpc/server";
 import {
   invoices, invoiceItems, items, businesses, parties,
   recurringInvoiceTemplates, recurringInvoiceRuns,
@@ -19,6 +20,7 @@ import {
 } from "@hisaabo/shared";
 import type { TenantDatabase } from "../trpc.js";
 import { applyStockDeltas } from "./stock-adjust.js";
+import { recordPurchaseInvoiceItc } from "./itc-invoice-entry.js";
 
 export interface TemplateRow {
   id: string;
@@ -134,6 +136,20 @@ export function computeNextRunDate(
   return businessInstant(addMonthsClampedYmd(businessDateParts(from), months), businessTimeOfDayMs(from));
 }
 
+/**
+ * Has the schedule nothing left to bill: every allowed run is done, or its next occurrence
+ * falls after the end date? The end date is a calendar day (IST) and an occurrence ON that
+ * day still runs. A template can be in this state before it is marked completed, because
+ * `maxRuns` and `endDate` are editable.
+ */
+export function isScheduleFinished(t: Pick<TemplateRow, "totalRuns" | "maxRuns" | "endDate" | "nextRunDate">): boolean {
+  if (t.maxRuns && t.totalRuns >= t.maxRuns) return true;
+  return !!t.endDate && businessDateOf(t.nextRunDate) > businessDateOf(t.endDate);
+}
+
+export const SCHEDULE_FINISHED_MESSAGE =
+  "This schedule has reached its end date or maximum number of runs. Change those to continue it.";
+
 /** The transaction handle `db.transaction` passes to its callback. */
 export type TenantTx = Parameters<Parameters<TenantDatabase["transaction"]>[0]>[0];
 
@@ -167,6 +183,9 @@ export async function generateInvoiceFromTemplate(
     if (!locked) throw new Error("Template not found");
     if (locked.status !== "active" && locked.status !== "paused") {
       throw new Error("Template must be active or paused");
+    }
+    if (isScheduleFinished(toTemplateRow(locked))) {
+      throw new TRPCError({ code: "BAD_REQUEST", message: SCHEDULE_FINISHED_MESSAGE });
     }
     return generateInvoiceInTx(tx, toTemplateRow(locked));
   });
@@ -302,6 +321,8 @@ export async function generateInvoiceInTx(
     template.lineItems.map((li) => ({ ...li, sign: template.type === "sale" ? -1 : 1 })),
   );
 
+  await recordPurchaseInvoiceItc(tx, invoice, processedItems.map((li) => li.taxAmount));
+
   // Record execution
   const [run] = await tx.insert(recurringInvoiceRuns).values({
     templateId: template.id,
@@ -319,9 +340,7 @@ export async function generateInvoiceInTx(
     templateAnchor(template),
   );
   const newTotalRuns = template.totalRuns + 1;
-  // The end date is a calendar day (IST) and an occurrence ON that day still runs.
-  const isCompleted = (template.maxRuns && newTotalRuns >= template.maxRuns)
-    || (template.endDate && businessDateOf(nextRun) > businessDateOf(template.endDate));
+  const isCompleted = isScheduleFinished({ ...template, totalRuns: newTotalRuns, nextRunDate: nextRun });
 
   await tx.update(recurringInvoiceTemplates).set({
     totalRuns: newTotalRuns,

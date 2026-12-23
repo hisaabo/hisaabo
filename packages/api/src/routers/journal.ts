@@ -9,6 +9,7 @@ import {
   updateJournalEntrySchema,
   voidJournalEntrySchema,
   createJournalEntryTemplateSchema,
+  isJournalBalanced,
 } from "@hisaabo/shared";
 import { router, viewerProcedure, adminProcedure, type TenantDatabase } from "../trpc.js";
 import { requireCan } from "../lib/permissions.js";
@@ -645,9 +646,7 @@ export const journalRouter = router({
       }));
 
       // Validate balance
-      const totalDebit = linesToUse.reduce((s, l) => s + parseFloat(l.debit), 0);
-      const totalCredit = linesToUse.reduce((s, l) => s + parseFloat(l.credit), 0);
-      if (Math.abs(totalDebit - totalCredit) >= 0.01) {
+      if (!isJournalBalanced(linesToUse)) {
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: "Journal entry must be balanced (total debits = total credits)",
