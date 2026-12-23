@@ -20,6 +20,7 @@ import { invoices } from "@hisaabo/db";
 import { money } from "@hisaabo/shared";
 import { TRPCError } from "@trpc/server";
 import type { TenantDatabase } from "../trpc.js";
+import { assertTotalCoversPaid, statusAfterTotalChange } from "./invoice-total-change.js";
 
 // The transaction object Drizzle passes to the db.transaction() callback.
 // Using Parameters<...> avoids importing drizzle internals directly.
@@ -34,6 +35,7 @@ type InvoiceCharge = { label: string; amount: string; shipmentId?: string };
  * - If no entry exists and cost > "0", inserts a new one.
  * - If no entry exists and cost === "0", no-op.
  * - Blocked entirely if the invoice is paid.
+ * - Blocked if it would lower the total below what is already paid.
  *
  * Must be called inside a DB transaction (tx) to maintain atomicity.
  */
@@ -52,6 +54,7 @@ export async function upsertShipmentCharge(
       charges: invoices.charges,
       additionalCharges: invoices.additionalCharges,
       totalAmount: invoices.totalAmount,
+      amountPaid: invoices.amountPaid,
     })
     .from(invoices)
     .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)))
@@ -106,6 +109,7 @@ export async function upsertShipmentCharge(
     money.sub(oldTotal, oldAdditionalCharges),
     newAdditionalCharges,
   );
+  assertTotalCoversPaid(oldTotal, newTotal, invoice.amountPaid);
 
   await tx
     .update(invoices)
@@ -113,6 +117,7 @@ export async function upsertShipmentCharge(
       charges: newCharges.length > 0 ? newCharges : null,
       additionalCharges: newAdditionalCharges,
       totalAmount: newTotal,
+      status: statusAfterTotalChange(invoice.status, newTotal, invoice.amountPaid),
       updatedAt: new Date(),
     })
     .where(eq(invoices.id, invoiceId));
@@ -122,7 +127,7 @@ export async function upsertShipmentCharge(
  * Removes a shipping charge entry from an invoice.
  *
  * Silently no-ops if no entry for `shipmentId` exists.
- * Blocked entirely if the invoice is paid.
+ * Blocked entirely if the invoice is paid, or if the total would drop below what is already paid.
  *
  * Must be called inside a DB transaction (tx) to maintain atomicity.
  */
@@ -138,6 +143,7 @@ export async function removeShipmentCharge(
       charges: invoices.charges,
       additionalCharges: invoices.additionalCharges,
       totalAmount: invoices.totalAmount,
+      amountPaid: invoices.amountPaid,
     })
     .from(invoices)
     .where(and(eq(invoices.id, invoiceId), eq(invoices.businessId, businessId)))
@@ -169,6 +175,7 @@ export async function removeShipmentCharge(
     money.sub(oldTotal, oldAdditionalCharges),
     newAdditionalCharges,
   );
+  assertTotalCoversPaid(oldTotal, newTotal, invoice.amountPaid);
 
   await tx
     .update(invoices)
@@ -176,6 +183,7 @@ export async function removeShipmentCharge(
       charges: newCharges.length > 0 ? newCharges : null,
       additionalCharges: newAdditionalCharges,
       totalAmount: newTotal,
+      status: statusAfterTotalChange(invoice.status, newTotal, invoice.amountPaid),
       updatedAt: new Date(),
     })
     .where(eq(invoices.id, invoiceId));

@@ -472,7 +472,7 @@ result = resp.json()["result"]["data"]["json"]`,
       method: "mutation",
       path: "bankRecon.manualMatch",
       title: "Manual Match",
-      description: "Manually link an unmatched statement line to a specific payment, expense, or bank transaction. Exactly one of `paymentId`, `expenseId`, or `bankTransactionId` must be provided.",
+      description: "Manually link an unmatched statement line to a specific payment, expense, or bank transaction. Exactly one of `paymentId`, `expenseId`, or `bankTransactionId` must be provided. The record must belong to the same business, and a record that is already matched to another line is refused until that line is unmatched.",
       auth: "business",
       requiredRole: "admin",
       input: [
@@ -558,7 +558,7 @@ await trpc.bankRecon.manualMatch.mutate({
       method: "mutation",
       path: "bankRecon.createExpense",
       title: "Create Expense from Line",
-      description: "Create a new expense record from an unmatched debit statement line and automatically link it. The expense date defaults to the statement line's transaction date if not provided. Sets the line status to `created`.",
+      description: "Create a new expense record from an unmatched debit statement line and automatically link it. The expense date defaults to the statement line's transaction date if not provided. The amount is withdrawn from the statement's bank account, or from `expense.bankAccountId` if you send one. Sets the line status to `created`.",
       auth: "business",
       requiredRole: "admin",
       input: [

@@ -26,6 +26,7 @@ import { controlDb, getTenantDb, withDedicatedTenantDb, invoices, invoiceItems, 
 import { verifyTurnstile } from "./lib/turnstile.js";
 import { shouldPromoteDraftOnPdf } from "./lib/invoice-pdf-promotion.js";
 import { startRecurringScheduler, stopRecurringScheduler } from "./lib/recurring-invoice-scheduler.js";
+import { startTenantInactivityWorker, stopTenantInactivityWorker } from "./lib/tenant-inactivity-worker.js";
 import { stopSenderBoss } from "./queue/boss.js";
 import { registerOpsRoutes } from "./ops/routes.js";
 import { startNotificationWorkers, stopNotificationWorkers, emitNotificationEventSafe } from "./lib/notifications/index.js";
@@ -2331,6 +2332,7 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
   logger.info({ port: info.port }, `Hisaabo API running on http://localhost:${info.port}`);
   logger.info({ port: info.port }, `  tRPC endpoint: http://localhost:${info.port}/api/trpc`);
   startRecurringScheduler();
+  startTenantInactivityWorker();
   startNotificationWorkers();
 });
 
@@ -2338,6 +2340,7 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
 function shutdown(signal: string) {
   logger.info({ signal }, `Shutting down (${signal})...`);
   stopRecurringScheduler();
+  stopTenantInactivityWorker();
   stopNotificationWorkers();
   void cacheListener?.stop().catch(() => {});
   void stopSenderBoss();

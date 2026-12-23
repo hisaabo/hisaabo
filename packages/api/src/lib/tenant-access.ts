@@ -48,3 +48,21 @@ export async function assertActiveMembership(tenantId: string, userId: string): 
   const r = await getActiveMembership(tenantId, userId);
   if (!r.ok) throw authzDenialError(r.reason);
 }
+
+/**
+ * An API key belongs to one organisation. Procedures that take the organisation as input
+ * (or act on the person's account across organisations) check it here: the role check
+ * alone looks at the person, who may own others the key was never meant to reach.
+ */
+export function assertApiKeyTenant(ctx: { viaApiKey?: boolean; tenantId?: string | null }, tenantId: string): void {
+  if (ctx.viaApiKey && ctx.tenantId !== tenantId) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "This API key belongs to another organization" });
+  }
+}
+
+/** Creating or joining an organisation needs the signed-in person, not a key of another one. */
+export function rejectApiKeyForOrgMembership(ctx: { viaApiKey?: boolean }): void {
+  if (ctx.viaApiKey) {
+    throw new TRPCError({ code: "FORBIDDEN", message: "API keys cannot create or join organizations" });
+  }
+}

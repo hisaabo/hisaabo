@@ -2,6 +2,7 @@ import type { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
 import { createHash } from "crypto";
 import { logger } from "./lib/logger.js";
 import type { AuditSource } from "@hisaabo/shared";
+import { touchTenantActivity } from "./lib/tenant-activity.js";
 import { getTrustedClientIp } from "./lib/client-ip.js";
 import { auditSourceFromHeaders } from "./lib/audit-source.js";
 import { controlDb } from "@hisaabo/db";
@@ -287,6 +288,12 @@ export async function createContext(opts: FetchCreateContextFnOptions) {
       tenantId = s.tenantId;
       authTokenKind = "cookie";
     }
+  }
+
+  // Only a signed-in session counts as organization activity. API keys are
+  // integrations and must not keep an otherwise idle organization active.
+  if (user && tenantId && authTokenKind !== null) {
+    touchTenantActivity(tenantId, user.id);
   }
 
   const businessId = opts.req.headers.get("x-business-id");

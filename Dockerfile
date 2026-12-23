@@ -78,6 +78,9 @@ RUN rm -rf node_modules/.pnpm/typescript@* \
 
 # ── Stage 3: Production runtime ────────────────────────────────
 FROM node:22-alpine AS runtime
+
+# The Node base image lags behind Alpine's busybox security fixes.
+RUN apk upgrade --no-cache busybox busybox-binsh ssl_client
 WORKDIR /app
 
 # Workspace scaffolding + production node_modules (symlinks preserved)

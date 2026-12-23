@@ -211,12 +211,13 @@ export interface ReverseGatewayPaymentParams {
  * Reverse all gateway-related transactions for a payment.
  *
  * Must be called inside the same transaction, BEFORE the main payment
- * bank transaction is reversed.
+ * bank transaction is reversed. Returns the ids of the bank transactions and
+ * charge expenses it removed.
  */
 export async function reverseGatewayPayment(
   db: DbOrTx,
   params: ReverseGatewayPaymentParams,
-): Promise<void> {
+): Promise<{ bankTransactionIds: string[]; expenseIds: string[] }> {
   // Find all gateway-related bank transactions for this payment
   const gatewayTxns = await db
     .select({
@@ -235,7 +236,11 @@ export async function reverseGatewayPayment(
       )
     );
 
-  if (gatewayTxns.length === 0) return;
+  const removed = {
+    bankTransactionIds: gatewayTxns.map((t) => t.id),
+    expenseIds: gatewayTxns.flatMap((t) => (t.referenceType === "gateway_charge" && t.referenceId ? [t.referenceId] : [])),
+  };
+  if (gatewayTxns.length === 0) return removed;
 
   // Process charge transactions: soft-delete linked expense, restore balance
   for (const txn of gatewayTxns) {
@@ -303,4 +308,6 @@ export async function reverseGatewayPayment(
     // Delete the settlement bank transaction
     await db.delete(bankTransactions).where(eq(bankTransactions.id, txn.id));
   }
+
+  return removed;
 }

@@ -11,7 +11,7 @@
  * Permission checks use requireCan() from @casl-based permissions.
  */
 
-import { eq, ne, gte, lte, and, sql, desc, isNull, or, ilike, asc } from "drizzle-orm";
+import { eq, ne, gte, lte, and, sql, desc, isNull, or, ilike, asc, inArray } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
@@ -34,8 +34,11 @@ import {
   createExpenseSchema,
   money,
 } from "@hisaabo/shared";
-import { router, viewerProcedure, adminProcedure, type TenantDatabase } from "../trpc.js";
+import { router, viewerProcedure, adminProcedure } from "../trpc.js";
+import { assertBankAccountOwned, assertPartyOwned } from "../lib/ownership.js";
 import { requireCan } from "../lib/permissions.js";
+import { withdrawForExpense } from "../lib/expense-bank.js";
+import { updateImportCounts } from "../lib/statement-matches.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
 import {
@@ -399,12 +402,28 @@ export const bankReconRouter = router({
           )),
       ]);
 
+      // A record another statement's line is already matched to is not offered again.
+      const taken = await ctx.db
+        .select({
+          paymentId: bankStatementLines.matchedPaymentId,
+          expenseId: bankStatementLines.matchedExpenseId,
+          bankTransactionId: bankStatementLines.matchedBankTransactionId,
+        })
+        .from(bankStatementLines)
+        .where(and(
+          eq(bankStatementLines.businessId, ctx.businessId),
+          ne(bankStatementLines.importId, input.importId),
+          inArray(bankStatementLines.matchStatus, ["auto_matched", "manual_matched", "created"]),
+        ));
+      const takenIds = new Set(taken.flatMap((t) => [t.paymentId, t.expenseId, t.bankTransactionId]));
+      const free = <T extends { id: string }>(rows: T[]) => rows.filter((r) => !takenIds.has(r.id));
+
       // Run matching (duplicates are not imported, so they are not matched either)
       const matchResults = matchStatementLines(
         newLines,
-        dbPayments,
-        dbExpenses,
-        dbBankTxns,
+        free(dbPayments),
+        free(dbExpenses),
+        free(dbBankTxns),
         typedRules,
       );
 
@@ -655,29 +674,70 @@ export const bankReconRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "update", "BankReconciliation");
 
-      const [line] = await ctx.db
-        .select()
-        .from(bankStatementLines)
-        .where(and(
-          eq(bankStatementLines.id, input.lineId),
-          eq(bankStatementLines.businessId, ctx.businessId),
-        ))
-        .limit(1);
+      const line = await ctx.db.transaction(async (tx) => {
+        // Lock the record first: it must be this business's own and not deleted, and
+        // two lines cannot claim it at the same time. (Deleting a payment or expense
+        // takes the same order, record then line, so the two cannot deadlock.)
+        const [record] = input.paymentId
+          ? await tx.select({ id: payments.id }).from(payments)
+              .where(and(eq(payments.id, input.paymentId), eq(payments.businessId, ctx.businessId), isNull(payments.deletedAt)))
+              .for("update")
+          : input.expenseId
+            ? await tx.select({ id: expenses.id }).from(expenses)
+                .where(and(eq(expenses.id, input.expenseId), eq(expenses.businessId, ctx.businessId), isNull(expenses.deletedAt)))
+                .for("update")
+            : await tx.select({ id: bankTransactions.id }).from(bankTransactions)
+                .where(and(eq(bankTransactions.id, input.bankTransactionId!), eq(bankTransactions.businessId, ctx.businessId)))
+                .for("update");
+        if (!record) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "The record to match was not found" });
+        }
 
-      if (!line) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Statement line not found" });
-      }
+        const [locked] = await tx
+          .select()
+          .from(bankStatementLines)
+          .where(and(
+            eq(bankStatementLines.id, input.lineId),
+            eq(bankStatementLines.businessId, ctx.businessId),
+          ))
+          .for("update")
+          .limit(1);
+        if (!locked) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Statement line not found" });
+        }
 
-      await ctx.db
-        .update(bankStatementLines)
-        .set({
-          matchStatus: "manual_matched",
-          matchConfidence: "1",
-          matchedPaymentId: input.paymentId ?? null,
-          matchedExpenseId: input.expenseId ?? null,
-          matchedBankTransactionId: input.bankTransactionId ?? null,
-        })
-        .where(eq(bankStatementLines.id, input.lineId));
+        const matchedColumn = input.paymentId
+          ? bankStatementLines.matchedPaymentId
+          : input.expenseId ? bankStatementLines.matchedExpenseId : bankStatementLines.matchedBankTransactionId;
+        const [other] = await tx
+          .select({ id: bankStatementLines.id })
+          .from(bankStatementLines)
+          .where(and(
+            eq(bankStatementLines.businessId, ctx.businessId),
+            eq(matchedColumn, record.id),
+            ne(bankStatementLines.id, input.lineId),
+            inArray(bankStatementLines.matchStatus, ["auto_matched", "manual_matched", "created"]),
+          ))
+          .limit(1);
+        if (other) {
+          throw new TRPCError({
+            code: "BAD_REQUEST",
+            message: "This record is already matched to another statement line. Unmatch that line first.",
+          });
+        }
+
+        await tx
+          .update(bankStatementLines)
+          .set({
+            matchStatus: "manual_matched",
+            matchConfidence: "1",
+            matchedPaymentId: input.paymentId ?? null,
+            matchedExpenseId: input.expenseId ?? null,
+            matchedBankTransactionId: input.bankTransactionId ?? null,
+          })
+          .where(eq(bankStatementLines.id, input.lineId));
+        return locked;
+      });
 
       await updateImportCounts(ctx.db, line.importId);
 
@@ -726,7 +786,9 @@ export const bankReconRouter = router({
     }),
 
   /**
-   * Create an expense from an unmatched debit line and link it.
+   * Create an expense from an unmatched debit line and link it. The money left the
+   * statement's own bank account, so that is where the withdrawal is recorded unless
+   * the caller names another account.
    */
   createExpense: adminProcedure
     .input(z.object({
@@ -736,31 +798,41 @@ export const bankReconRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "create", "Expense");
 
-      const [line] = await ctx.db
-        .select()
-        .from(bankStatementLines)
-        .where(and(
-          eq(bankStatementLines.id, input.lineId),
-          eq(bankStatementLines.businessId, ctx.businessId),
-        ))
-        .limit(1);
+      const { newExpense, line } = await ctx.db.transaction(async (tx) => {
+        // Locked, so a second click waits here and then finds the line already used.
+        const [line] = await tx
+          .select()
+          .from(bankStatementLines)
+          .where(and(
+            eq(bankStatementLines.id, input.lineId),
+            eq(bankStatementLines.businessId, ctx.businessId),
+          ))
+          .for("update")
+          .limit(1);
 
-      if (!line) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Statement line not found" });
-      }
+        if (!line) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Statement line not found" });
+        }
+        if (line.matchStatus !== "unmatched") {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Line is already matched or ignored" });
+        }
 
-      if (line.matchStatus !== "unmatched") {
-        throw new TRPCError({ code: "BAD_REQUEST", message: "Line is already matched or ignored" });
-      }
+        const [statement] = await tx
+          .select({ bankAccountId: bankStatementImports.bankAccountId })
+          .from(bankStatementImports)
+          .where(and(eq(bankStatementImports.id, line.importId), eq(bankStatementImports.businessId, ctx.businessId)))
+          .limit(1);
+        const bankAccountId = input.expense.bankAccountId ?? statement!.bankAccountId;
 
-      const newExpense = await ctx.db.transaction(async (tx) => {
         const [exp] = await tx.insert(expenses).values({
           ...input.expense,
+          bankAccountId,
           businessId: ctx.businessId,
           expenseDate: input.expense.expenseDate ? new Date(input.expense.expenseDate) : line.transactionDate,
           createdByUserId: ctx.user.id,
           createdByName: ctx.user.name ?? undefined,
         }).returning();
+        await withdrawForExpense(tx, exp!, bankAccountId);
 
         await tx
           .update(bankStatementLines)
@@ -771,7 +843,7 @@ export const bankReconRouter = router({
           })
           .where(eq(bankStatementLines.id, input.lineId));
 
-        return exp!;
+        return { newExpense: exp!, line };
       });
 
       await updateImportCounts(ctx.db, line.importId);
@@ -836,12 +908,11 @@ export const bankReconRouter = router({
       }
 
       // Get the latest import for this account (or the specific one requested)
-      const importCond = input.importId
-        ? [eq(bankStatementImports.id, input.importId)]
-        : [
-            eq(bankStatementImports.bankAccountId, input.bankAccountId),
-            eq(bankStatementImports.businessId, ctx.businessId),
-          ];
+      const importCond = [
+        eq(bankStatementImports.bankAccountId, input.bankAccountId),
+        eq(bankStatementImports.businessId, ctx.businessId),
+      ];
+      if (input.importId) importCond.push(eq(bankStatementImports.id, input.importId));
 
       const [latestImport] = await ctx.db
         .select()
@@ -849,6 +920,10 @@ export const bankReconRouter = router({
         .where(and(...importCond))
         .orderBy(desc(bankStatementImports.createdAt))
         .limit(1);
+
+      if (input.importId && !latestImport) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "Statement import not found for this account" });
+      }
 
       const statementBalance = latestImport?.closingBalance ?? null;
       const bookBalance = account.currentBalance;
@@ -1173,20 +1248,8 @@ export const bankReconRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "create", "BankReconciliation");
 
-      if (input.bankAccountId) {
-        const [account] = await ctx.db
-          .select({ id: bankAccounts.id })
-          .from(bankAccounts)
-          .where(and(
-            eq(bankAccounts.id, input.bankAccountId),
-            eq(bankAccounts.businessId, ctx.businessId),
-          ))
-          .limit(1);
-
-        if (!account) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "Bank account not found" });
-        }
-      }
+      await assertBankAccountOwned(ctx.db, ctx.businessId, input.bankAccountId);
+      await assertPartyOwned(ctx.db, ctx.businessId, input.partyId);
 
       const [rule] = await ctx.db
         .insert(bankCategorizationRules)
@@ -1221,6 +1284,8 @@ export const bankReconRouter = router({
       if (!existing) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Rule not found" });
       }
+      await assertBankAccountOwned(ctx.db, ctx.businessId, input.data.bankAccountId);
+      await assertPartyOwned(ctx.db, ctx.businessId, input.data.partyId);
 
       const [updated] = await ctx.db
         .update(bankCategorizationRules)
@@ -1256,30 +1321,3 @@ export const bankReconRouter = router({
       return { success: true };
     }),
 });
-
-// ── Private helpers ───────────────────────────────────────────────────────────
-
-type Db = TenantDatabase;
-
-async function updateImportCounts(db: Db, importId: string) {
-  const [counts] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      matched: sql<number>`SUM(CASE WHEN match_status IN ('auto_matched','manual_matched','created') THEN 1 ELSE 0 END)::int`,
-      unmatched: sql<number>`SUM(CASE WHEN match_status = 'unmatched' THEN 1 ELSE 0 END)::int`,
-    })
-    .from(bankStatementLines)
-    .where(eq(bankStatementLines.importId, importId));
-
-  if (counts) {
-    await db
-      .update(bankStatementImports)
-      .set({
-        totalLines: counts.total,
-        matchedLines: counts.matched ?? 0,
-        unmatchedLines: counts.unmatched ?? 0,
-        updatedAt: new Date(),
-      })
-      .where(eq(bankStatementImports.id, importId));
-  }
-}

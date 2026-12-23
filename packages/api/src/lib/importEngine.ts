@@ -376,6 +376,14 @@ export async function importTenantBackup(
 
   try {
     await tenantDb.transaction(async (tx) => {
+      // Checked before the upload too, but that can take minutes. Under the lock business
+      // creation takes, nobody's business can appear before this import has committed.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('business-create'))`);
+      const [existing] = await tx.select({ id: businesses.id }).from(businesses).limit(1);
+      if (existing) {
+        throw new Error("TARGET_NOT_EMPTY: a business was created in the target while the archive was uploading");
+      }
+
       for (const entry of TABLE_REGISTRY) {
         const rows = parsedRows.get(entry.tableName) ?? [];
 

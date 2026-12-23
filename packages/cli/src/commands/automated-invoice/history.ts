@@ -11,7 +11,8 @@ function executionStatusBadge(status: string): string {
   const map: Record<string, string> = {
     success: chalk.green("success"),
     failed: chalk.red("failed"),
-    skipped: chalk.yellow("skipped"),
+    skipped_limit: chalk.yellow("skipped"),
+    skipped_inactive: chalk.yellow("skipped"),
   };
   return map[status] ?? status;
 }

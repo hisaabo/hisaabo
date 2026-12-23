@@ -112,7 +112,7 @@ function fmt(amount: string | number): string {
   }).format(num);
 }
 
-function fmtDate(dateStr: string): string {
+export function fmtDate(dateStr: string): string {
   const d = new Date(dateStr);
   // The business-calendar date (IST), not the server's: an invoice dated 1 April is stored as
   // 31 March 18:30 UTC and must print as 01 Apr.

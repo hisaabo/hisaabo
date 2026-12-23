@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
+import { isJournalBalanced } from "@hisaabo/shared";
 import { trpc } from "@/lib/trpc";
 import { formatCurrency, formatDate, cn, todayISODate, toISOString, formatDateInput } from "@/lib/utils";
 import { toast } from "@/hooks/useToast";
@@ -252,7 +253,7 @@ function JournalEntriesPage() {
     (sum, l) => sum + (parseFloat(l.credit) || 0),
     0
   );
-  const isBalanced = Math.abs(totalDebit - totalCredit) < 0.01;
+  const isBalanced = isJournalBalanced(form.lines.map((l) => ({ debit: l.debit || "0", credit: l.credit || "0" })));
   const hasEnoughLines = form.lines.filter((l) => l.accountId).length >= 2;
   const hasTotals = totalDebit > 0 || totalCredit > 0;
   const canSubmit = isBalanced && hasEnoughLines && hasTotals;

@@ -13,6 +13,7 @@ Downgrading the application from v0.10.1 to v0.10.0, or from v0.10.0 to v0.9.0, 
 
 | Migration | Name | Risk | Data Loss | Recommended Strategy |
 |-----------|------|------|-----------|---------------------|
+| 0029 | `tenants` inactivity columns and the `skipped_inactive` recurring run status (same change: control 0011, tenant 0014) | Low | Activity and reminder timestamps | Leave in place (older code ignores them) |
 | 0028 | Cache triggers re-installed with `webmcp_disabled` in the `tenants` trigger column list (v0.10.1) | Low | None | Leave in place; if you drop 0027's column, re-create the trigger first (see section 3) |
 | 0027 | `tenants.webmcp_disabled` (v0.10.1) | Low | The organization owners' browser-agent switch | Leave in place (older code ignores it) |
 | 0026 | `idempotency_keys` table (v0.10.1) | Low | Idempotency keys (they live 15 minutes) | Leave in place (older code ignores it) |
@@ -57,39 +58,24 @@ Full database restore from a known-good backup taken before the migration ran. T
 
 #### ONCE Container
 
-The pre-backup hook (`/hooks/pre-backup`) creates `pg_dump --format=custom` dumps in `/storage/backups/` before ONCE snapshots the `/storage` volume. The post-restore hook (`/hooks/post-restore`) restores from those dumps.
+The pre-backup hook (`/hooks/pre-backup`) writes `pg_dump --format=custom` dumps to `/storage/backups/` before ONCE copies `/storage`. The post-restore hook (`/hooks/post-restore`) restores them.
+
+**ONCE's own restore** unpacks `/storage` and runs `/hooks/post-restore` before the app boots. The hook builds a new database cluster from the dumps and replaces the copied one with it. No manual step is needed. If the backup was made while the pre-backup hook was failing, ONCE copied a paused container instead: the database files are then newer than any old dump, and the hook keeps them.
+
+**By hand, in a running container:**
 
 ```bash
-# 1. Stop the container (or let ONCE handle it during a restore operation)
-docker stop hisaabo
+# Take a dump (for example before an upgrade); it replaces the previous one
+docker exec hisaabo /hooks/pre-backup
+docker exec hisaabo ls -lh /storage/backups/
 
-# 2. If restoring manually (outside ONCE's restore flow):
-#    Exec into the container and restore the specific database
-docker exec -it hisaabo sh
-
-# 3. Wait for PostgreSQL to be ready
-SOCKETDIR="/storage/run"
-pg_isready -h "$SOCKETDIR" -U postgres
-
-# 4. List available backups
-ls -lh /storage/backups/
-
-# 5. If backups are encrypted, decrypt first
-# (.dump.enc = openssl; legacy .dump.age files: `age -d -o hisaabo.dump hisaabo.dump.age`, prompts for the passphrase)
-BACKUP_ENCRYPTION_KEY="$BACKUP_ENCRYPTION_KEY" openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
-  -pass env:BACKUP_ENCRYPTION_KEY \
-  -in /storage/backups/hisaabo.dump.enc -out /storage/backups/hisaabo.dump
-
-# 6. Restore (WARNING: this drops and recreates the database)
-dropdb -h "$SOCKETDIR" -U postgres --if-exists hisaabo
-createdb -h "$SOCKETDIR" -U postgres hisaabo
-pg_restore -h "$SOCKETDIR" -U postgres -d hisaabo --no-owner --no-privileges /storage/backups/hisaabo.dump
-
-# 7. Verify
-psql -h "$SOCKETDIR" -U postgres -d hisaabo -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public'"
+# Restore it (WARNING: changes made since the dump are lost)
+docker exec hisaabo /hooks/post-restore
 ```
 
-If you are using the ONCE platform's built-in restore flow, it will unpack `/storage` from the snapshot and then execute `/hooks/post-restore` automatically. No manual intervention is needed.
+The hook stops the API and the worker, restores next to the current database, swaps it in only when that succeeded, and starts them again. If it fails, the current database stays in place. The API runs its migrations when it starts, so to stay on an older schema, run the older image version.
+
+Encrypted dumps (`.dump.enc`) need the same `BACKUP_ENCRYPTION_KEY` in the container's environment. Legacy `.dump.age` files prompt for the passphrase, so use `docker exec -it`.
 
 #### Docker Compose (backup sidecar)
 
@@ -140,12 +126,6 @@ Set the `RESTORE_DB` environment variable to target a single database:
 ```bash
 # Restore only tenant_acme (other tenant databases are untouched)
 docker exec -e RESTORE_DB=tenant_acme hisaabo /hooks/post-restore
-
-# Or restore manually:
-SOCKETDIR="/storage/run"
-dropdb -h "$SOCKETDIR" -U postgres --if-exists tenant_acme
-createdb -h "$SOCKETDIR" -U postgres tenant_acme
-pg_restore -h "$SOCKETDIR" -U postgres -d tenant_acme --no-owner --no-privileges /storage/backups/tenant_acme.dump
 ```
 
 #### Docker Compose (backup sidecar)
@@ -191,7 +171,7 @@ PGHOST=localhost PGUSER=postgres scripts/test-backup-restore.sh
 
 ### Strategy 2: Point-in-Time Recovery (PITR)
 
-Requires WAL archiving to be enabled. The ONCE container enables WAL archiving by default (archives to `/storage/wal_archive/`). For docker-compose, WAL archiving must be configured separately.
+Requires WAL archiving **and** a base backup taken before the target time. The ONCE container has neither, so it cannot do PITR: restore a dump (Strategy 1). (Versions up to v0.10.1 archived WAL to `/storage/wal_archive/` without ever taking a base backup, so those files could not be used; newer versions remove them on start.) For docker-compose, WAL archiving must be configured separately.
 
 Use PITR when you need to restore to a specific moment in time -- for example, "restore to the state just before migration 0009 ran at 14:32 UTC."
 
@@ -206,16 +186,16 @@ psql -U postgres -d hisaabo -c \
   "SELECT to_timestamp(created_at / 1000) AS applied_at FROM drizzle.__drizzle_migrations ORDER BY created_at DESC LIMIT 1"
 
 # 2. Stop PostgreSQL
-#    ONCE: stop the container or kill the postgres process
-#    docker-compose: docker compose stop postgres
+#    docker compose stop postgres
 
 # 3. Create recovery.signal and set recovery target
 #    In the PostgreSQL data directory:
-touch /storage/pgdata/recovery.signal
+#    First replace its contents with the base backup, then:
+touch "$PGDATA/recovery.signal"
 
 # 4. Add recovery settings to postgresql.conf (or a file included by it)
-cat >> /storage/pgdata/postgresql.auto.conf <<EOF
-restore_command = 'cp /storage/wal_archive/%f %p'
+cat >> "$PGDATA/postgresql.auto.conf" <<EOF
+restore_command = 'cp /path/to/wal_archive/%f %p'
 recovery_target_time = '2026-04-14 14:30:00+00'
 recovery_target_action = 'pause'
 EOF

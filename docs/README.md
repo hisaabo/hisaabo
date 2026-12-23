@@ -26,6 +26,7 @@ This folder contains **internal architecture documents, audit reports, and desig
 - [`DEPLOYMENT.md`](DEPLOYMENT.md) — Production deployment guide (Docker, ONCE, Cloudflare Pages)
 - [`UPGRADING.md`](UPGRADING.md) — Version-to-version upgrade steps (read before pulling a new image)
 - [`ROLLBACK.md`](ROLLBACK.md) — Migration rollback and downgrade procedures
+- [`affected-records-report.md`](affected-records-report.md) — Read-only report of records left behind by fixed data bugs
 
 ## Feature Reference
 
@@ -163,6 +164,8 @@ Automated invoice generation from recurring templates. Templates define a party,
 **Frequencies**: weekly, biweekly, monthly, quarterly, half_yearly, yearly, custom (N days).
 
 **Plan limits**: Free plan allows 5 successful runs/month/business. Exceeded runs are recorded as `skipped_limit`.
+
+**Inactive organizations** (`MULTI_TENANT=true` only; `lib/tenant-inactivity-policy.ts`): after 7 days without a signed-in request, an organization's recurring invoices, collection reminders and idempotency sweep pause, and the notification dispatcher visits it hourly instead of on every full sweep. API key calls do not count as activity. When someone returns, recurring invoices that came due during the pause are recorded as `skipped_inactive` and the template continues with its next date. Verified owners get an email after 30 idle days, then weekly, three at most (needs `RESEND_API_KEY`); anyone signing in resets the count. Self-hosted installs are exempt.
 
 **Suggestions engine**: Analyzes last 2 months of invoices, detects median interval + coefficient of variation for top 20 parties. Returns suggested frequency, median amount, and invoice count.
 

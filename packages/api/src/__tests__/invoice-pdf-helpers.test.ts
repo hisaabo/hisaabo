@@ -19,13 +19,15 @@
  *
  * APPROACH:
  * All tests are pure-function tests — no PDF document instantiated, no file I/O,
- * no mocking. Functions are copied verbatim from invoice-pdf.ts.
+ * no mocking. fmtDate is the real one; the others are copied verbatim from
+ * invoice-pdf.ts.
  *
  * SOURCE REFERENCE (grep to find the real code):
  *   packages/api/src/lib/invoice-pdf.ts  lines 87-189
  */
 
 import { describe, it, expect } from "vitest";
+import { fmtDate } from "../lib/invoice-pdf.js";
 
 // =============================================================================
 // Types — mirrors the relevant slice of InvoicePDFData (invoice-pdf.ts:11-81)
@@ -82,15 +84,6 @@ function fmt(amount: string | number): string {
     currency: "INR",
     minimumFractionDigits: 2,
   }).format(num);
-}
-
-function fmtDate(dateStr: string): string {
-  const d = new Date(dateStr);
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(d);
 }
 
 function numberToWords(num: number): string {
@@ -371,6 +364,11 @@ describe("fmtDate — date formatting for invoice/due date display fields", () =
     const result = fmtDate("2025-04-01");
     expect(result).toContain("Apr");
     expect(result).toContain("2025");
+  });
+
+  it("prints the IST calendar date of a stored instant", () => {
+    // Midnight on 1 April in India.
+    expect(fmtDate("2025-03-31T18:30:00.000Z")).toContain("Apr");
   });
 
   it("formats a December date correctly", () => {
