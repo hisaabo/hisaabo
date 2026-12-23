@@ -35,6 +35,7 @@ import {
   money,
 } from "@hisaabo/shared";
 import { router, viewerProcedure, adminProcedure } from "../trpc.js";
+import { assertBankAccountOwned, assertPartyOwned } from "../lib/ownership.js";
 import { requireCan } from "../lib/permissions.js";
 import { withdrawForExpense } from "../lib/expense-bank.js";
 import { updateImportCounts } from "../lib/statement-matches.js";
@@ -1247,20 +1248,8 @@ export const bankReconRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "create", "BankReconciliation");
 
-      if (input.bankAccountId) {
-        const [account] = await ctx.db
-          .select({ id: bankAccounts.id })
-          .from(bankAccounts)
-          .where(and(
-            eq(bankAccounts.id, input.bankAccountId),
-            eq(bankAccounts.businessId, ctx.businessId),
-          ))
-          .limit(1);
-
-        if (!account) {
-          throw new TRPCError({ code: "NOT_FOUND", message: "Bank account not found" });
-        }
-      }
+      await assertBankAccountOwned(ctx.db, ctx.businessId, input.bankAccountId);
+      await assertPartyOwned(ctx.db, ctx.businessId, input.partyId);
 
       const [rule] = await ctx.db
         .insert(bankCategorizationRules)
@@ -1295,6 +1284,8 @@ export const bankReconRouter = router({
       if (!existing) {
         throw new TRPCError({ code: "NOT_FOUND", message: "Rule not found" });
       }
+      await assertBankAccountOwned(ctx.db, ctx.businessId, input.data.bankAccountId);
+      await assertPartyOwned(ctx.db, ctx.businessId, input.data.partyId);
 
       const [updated] = await ctx.db
         .update(bankCategorizationRules)

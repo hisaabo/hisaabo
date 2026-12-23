@@ -310,6 +310,22 @@ describe("bank reconciliation and expenses", () => {
     expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
   });
 
+  it("importing another statement does not auto-match a payment that is already matched", async () => {
+    const a = await account();
+    await createPayment(db(), world.business1.id, world.party1.id, { amount: "4321.00", paymentDate: new Date("2026-04-05T06:00:00.000Z") });
+    const importLine = async (narration: string) => {
+      const csvContent = `Date,Description,Debit,Credit,Balance\n05/04/2026,${narration},,4321.00,9999.00\n05/04/2026,Other ${narration},,17.00,9999.00`;
+      const up = await caller().bankRecon.uploadCSV({ bankAccountId: a.id, fileName: "s.csv", csvContent });
+      await caller().bankRecon.confirmMapping({
+        importId: up.importId, csvContent, columnMapping: { date: 0, narration: 1, debit: 2, credit: 3, balance: 4, dateFormat: "DD/MM/YYYY", skipRows: 1 },
+      });
+      const rows = await db().select().from(bankStatementLines).where(eq(bankStatementLines.importId, up.importId));
+      return rows.find((r) => r.credit === "4321.00")!.matchStatus;
+    };
+    expect(await importLine("First transfer")).toBe("auto_matched");
+    expect(await importLine("Second transfer")).toBe("unmatched");
+  });
+
   it("deleting a payment puts its statement line back to unmatched", async () => {
     const s = await statement(world.business1.id, (await account()).id);
     const p = await payment();

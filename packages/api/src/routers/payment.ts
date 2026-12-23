@@ -732,6 +732,7 @@ export const paymentRouter = router({
         const [bankTxn] = await tx.select({ type: bankTransactions.type, amount: bankTransactions.amount })
           .from(bankTransactions)
           .where(and(
+            eq(bankTransactions.businessId, ctx.businessId),
             eq(bankTransactions.referenceType, "payment"),
             eq(bankTransactions.referenceId, existing.id)
           ))
@@ -753,6 +754,7 @@ export const paymentRouter = router({
           }
 
           await tx.delete(bankTransactions).where(and(
+            eq(bankTransactions.businessId, ctx.businessId),
             eq(bankTransactions.referenceType, "payment"),
             eq(bankTransactions.referenceId, existing.id)
           ));
@@ -988,6 +990,7 @@ export const paymentRouter = router({
               .from(bankTransactions)
               .where(
                 and(
+                  eq(bankTransactions.businessId, ctx.businessId),
                   eq(bankTransactions.referenceType, "payment"),
                   eq(bankTransactions.referenceId, payment.id)
                 )
@@ -1007,6 +1010,7 @@ export const paymentRouter = router({
               // Delete the associated bank transaction
               const deletedTxns = await tx.delete(bankTransactions).where(
                 and(
+                  eq(bankTransactions.businessId, ctx.businessId),
                   eq(bankTransactions.referenceType, "payment"),
                   eq(bankTransactions.referenceId, payment.id)
                 )

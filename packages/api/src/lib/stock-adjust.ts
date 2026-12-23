@@ -22,13 +22,13 @@ export interface StockLine {
  * line with an itemId adjusts the item by `quantity * conversionFactor`; lines
  * with neither are ignored. Deltas for the same item/variant are summed in SQL
  * NUMERIC (never JS floats) and rows are updated in id order so concurrent
- * transactions lock in a consistent order. When `businessId` is given, rows are
- * scoped to that business. Empty input issues no query.
+ * transactions lock in a consistent order. Only rows of `businessId` are touched, so a
+ * line that names another business's item can never move its stock. Empty input issues no query.
  */
 export async function applyStockDeltas(
   tx: StockTx,
   lines: readonly StockLine[],
-  opts: { businessId?: string } = {},
+  opts: { businessId: string },
 ): Promise<void> {
   const itemRows = new Map<string, SQL[]>();
   const variantRows = new Map<string, SQL[]>();
@@ -58,7 +58,7 @@ export async function applyStockDeltas(
       updatedAt: new Date(),
     }).from(deltas(itemRows)).where(and(
       sql`${items.id} = v.id`,
-      opts.businessId ? eq(items.businessId, opts.businessId) : undefined,
+      eq(items.businessId, opts.businessId),
     ));
   }
 
@@ -68,9 +68,7 @@ export async function applyStockDeltas(
       updatedAt: new Date(),
     }).from(deltas(variantRows)).where(and(
       sql`${itemVariants.id} = v.id`,
-      opts.businessId
-        ? sql`EXISTS (SELECT 1 FROM items WHERE items.id = ${itemVariants.itemId} AND items.business_id = ${opts.businessId})`
-        : undefined,
+      sql`EXISTS (SELECT 1 FROM items WHERE items.id = ${itemVariants.itemId} AND items.business_id = ${opts.businessId})`,
     ));
   }
 }

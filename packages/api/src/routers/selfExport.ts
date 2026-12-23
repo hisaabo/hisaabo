@@ -13,7 +13,7 @@ import { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import { controlDb, tenants } from "@hisaabo/db";
 import { router, protectedProcedure } from "../trpc.js";
-import { requireTenantRole, OWNER_ROLES } from "../lib/tenant-access.js";
+import { assertApiKeyTenant, requireTenantRole, OWNER_ROLES } from "../lib/tenant-access.js";
 import { signExportToken } from "../lib/exportToken.js";
 import { logger } from "../lib/logger.js";
 
@@ -70,6 +70,8 @@ export const selfExportRouter = router({
   request: protectedProcedure
     .input(z.object({ tenantId: z.string().uuid() }))
     .mutation(async ({ input, ctx }) => {
+      assertApiKeyTenant(ctx, input.tenantId);
+
       // ── Authz: caller must be owner of the target tenant ──────────────────────
       await requireTenantRole(
         { user: ctx.user, tenantId: input.tenantId },

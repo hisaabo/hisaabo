@@ -19,6 +19,7 @@ import {
   addMonthsClampedYmd,
 } from "@hisaabo/shared";
 import type { TenantDatabase } from "../trpc.js";
+import { assertLineItemsOwned } from "./ownership.js";
 import { applyStockDeltas } from "./stock-adjust.js";
 import { recordPurchaseInvoiceItc } from "./itc-invoice-entry.js";
 
@@ -232,6 +233,8 @@ export async function generateInvoiceInTx(
       throw new Error("One or more items no longer belong to this business");
     }
   }
+  // Variants too: a template saved before they were checked may name another business's.
+  await assertLineItemsOwned(tx, template.businessId, template.lineItems.map((li) => ({ variantId: li.variantId })));
 
   // Get and increment invoice number atomically
   const [biz] = await tx.select({
@@ -319,6 +322,7 @@ export async function generateInvoiceInTx(
   await applyStockDeltas(
     tx,
     template.lineItems.map((li) => ({ ...li, sign: template.type === "sale" ? -1 : 1 })),
+    { businessId: template.businessId },
   );
 
   await recordPurchaseInvoiceItc(tx, invoice, processedItems.map((li) => li.taxAmount));

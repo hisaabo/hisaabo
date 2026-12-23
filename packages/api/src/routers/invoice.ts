@@ -1,6 +1,6 @@
 import { eq, and, sql, desc, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getTenantDb, type TenantDatabase, invoices, invoiceItems, items, itemVariants, businesses, parties, shipments, eInvoiceConfigs } from "@hisaabo/db";
+import { getTenantDb, type TenantDatabase, invoices, invoiceItems, items, businesses, parties, shipments, eInvoiceConfigs } from "@hisaabo/db";
 import { createInvoiceSchema, idempotencyInputSchema, updateInvoiceStatusSchema, paginationSchema, documentTypes, invoiceChargeSchema, invoiceLineItemSchema, calcLineItem, calcInvoiceTotals, validateInvoiceTotals, isRoundOffWithinBound, MAX_ROUND_OFF, checkInvoiceStatusTransition, checkInvoiceDeleteAllowed, canCreateDocumentType, SELLER_PURCHASE_DENIED_MESSAGE, money } from "@hisaabo/shared";
 import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
 import { TRPCError } from "@trpc/server";
@@ -11,6 +11,7 @@ import { applyDocumentCancel, applyInvoiceCancel, reverseDocumentEffects, staleE
 import { DOCUMENT_STOCK_EFFECT } from "../lib/document-stock-reversal.js";
 import { assertNoPaymentsOrActiveIrn } from "../lib/invoice-unlink-guard.js";
 import { recordPurchaseInvoiceItc, syncPurchaseInvoiceItc } from "../lib/itc-invoice-entry.js";
+import { assertLineItemsOwned } from "../lib/ownership.js";
 import { assertTotalCoversPaid, statusAfterTotalChange } from "../lib/invoice-total-change.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
@@ -280,7 +281,7 @@ export const invoiceRouter = router({
         }
       }
 
-      // Security: validate that every itemId in line items belongs to the current business.
+      // Security: validate that every itemId and variantId in line items belongs to the current business.
       // Without this an attacker could reference items from another business — which would
       // allow stock manipulation on entities they do not own.
       //
@@ -290,17 +291,7 @@ export const invoiceRouter = router({
       // rows in practice. Allowing soft-deleted items here is what lets
       // historical invoices still be re-submitted through the edit path
       // (or replayed via the CLI) without manual unsoft-deletion.
-      const lineItemIds = input.lineItems
-        .map((li) => li.itemId)
-        .filter((id): id is string => Boolean(id));
-      if (lineItemIds.length > 0) {
-        const ownedItems = await tx.select({ id: items.id })
-          .from(items)
-          .where(and(inArray(items.id, lineItemIds), eq(items.businessId, ctx.businessId)));
-        if (ownedItems.length !== new Set(lineItemIds).size) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "One or more items do not belong to this business" });
-        }
-      }
+      await assertLineItemsOwned(tx, ctx.businessId, input.lineItems);
 
       // Get and increment invoice number atomically
       const [biz] = await tx.select({
@@ -812,38 +803,13 @@ export const invoiceRouter = router({
           }
         }
 
-        // Security: validate itemIds in line items belong to this business.
+        // Security: validate itemIds and variantIds in line items belong to this business.
         // Soft-delete note: like `create`, this is an ownership check, not
         // an active-state check. Allowing soft-deleted items keeps the
         // edit path working for historical invoices whose line items
         // reference rows the user has since removed from their catalog.
         if (input.lineItems) {
-          const updateLineItemIds = input.lineItems
-            .map((li) => li.itemId)
-            .filter((id): id is string => Boolean(id));
-          if (updateLineItemIds.length > 0) {
-            const ownedItems = await tx.select({ id: items.id })
-              .from(items)
-              .where(and(inArray(items.id, updateLineItemIds), eq(items.businessId, ctx.businessId)));
-            if (ownedItems.length !== new Set(updateLineItemIds).size) {
-              throw new TRPCError({ code: "BAD_REQUEST", message: "One or more items do not belong to this business" });
-            }
-          }
-
-          // Security: validate variantIds belong to items in this business.
-          // Same soft-delete rationale as above.
-          const updateVariantIds = input.lineItems
-            .map((li) => li.variantId)
-            .filter((id): id is string => Boolean(id));
-          if (updateVariantIds.length > 0) {
-            const ownedVariants = await tx.select({ id: itemVariants.id })
-              .from(itemVariants)
-              .innerJoin(items, eq(items.id, itemVariants.itemId))
-              .where(and(inArray(itemVariants.id, updateVariantIds), eq(items.businessId, ctx.businessId)));
-            if (ownedVariants.length !== new Set(updateVariantIds).size) {
-              throw new TRPCError({ code: "BAD_REQUEST", message: "One or more variants do not belong to this business" });
-            }
-          }
+          await assertLineItemsOwned(tx, ctx.businessId, input.lineItems);
         }
 
         // 2. Build update payload

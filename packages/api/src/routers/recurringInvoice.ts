@@ -8,6 +8,7 @@ import {
   createRecurringInvoiceSchema, updateRecurringInvoiceSchema, paginationSchema,
 } from "@hisaabo/shared";
 import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
+import { assertLineItemsOwned } from "../lib/ownership.js";
 import { requireCan } from "../lib/permissions.js";
 import { logAudit } from "../lib/audit.js";
 import { generateInvoiceFromTemplate, computeNextRunDate, isScheduleFinished, SCHEDULE_FINISHED_MESSAGE, templateAnchor } from "../lib/recurring-invoice-generator.js";
@@ -107,6 +108,7 @@ export const recurringInvoiceRouter = router({
       .where(and(eq(parties.id, input.partyId), eq(parties.businessId, ctx.businessId)))
       .limit(1);
     if (!partyCheck) throw new TRPCError({ code: "BAD_REQUEST", message: "Party not found in this business" });
+    await assertLineItemsOwned(ctx.db, ctx.businessId, input.lineItems);
 
     const startDate = new Date(input.startDate);
     const nextRunDate = startDate > new Date() ? startDate : computeNextRunDate(new Date(), input.frequency, input.customIntervalDays);
@@ -161,6 +163,7 @@ export const recurringInvoiceRouter = router({
           .limit(1);
         if (!partyCheck) throw new TRPCError({ code: "BAD_REQUEST", message: "Party not found" });
       }
+      if (input.data.lineItems) await assertLineItemsOwned(ctx.db, ctx.businessId, input.data.lineItems);
 
       const [updated] = await ctx.db.update(recurringInvoiceTemplates)
         .set({

@@ -646,7 +646,7 @@ export const storeRouter = router({
             conversionFactor: invoiceItems.conversionFactor,
           }).from(invoiceItems).where(eq(invoiceItems.invoiceId, invoice.id));
 
-          await applyStockDeltas(tx, lines.map((li) => ({ ...li, sign: 1 })));
+          await applyStockDeltas(tx, lines.map((li) => ({ ...li, sign: 1 })), { businessId: ctx.businessId });
         }
 
         return { success: true, orderId: input.orderId };

@@ -105,7 +105,7 @@ export interface EWBVehicleUpdateResponse {
   validUpto: string;
 }
 
-// ── Token cache (in-memory, keyed by businessId) ──────────────────────────────
+// ── Token cache (in-memory, keyed by business + GSTIN) ──────────────────────────────
 
 const tokenCache = new Map<string, TokenCacheEntry>();
 
@@ -207,7 +207,9 @@ export class EWBClient {
    * @param businessId - used as the cache key so each business gets its own token
    */
   async authenticate(businessId: string): Promise<TokenCacheEntry> {
-    const cached = tokenCache.get(businessId);
+    // The token acts for one GSTIN, so a business that changes its GSTIN needs a new one.
+    const cacheKey = `${businessId}:${this.config.gstin}`;
+    const cached = tokenCache.get(cacheKey);
     if (cached && cached.expiresAt > new Date()) {
       return cached;
     }
@@ -260,7 +262,7 @@ export class EWBClient {
       expiresAt,
     };
 
-    tokenCache.set(businessId, entry);
+    tokenCache.set(cacheKey, entry);
     return entry;
   }
 
