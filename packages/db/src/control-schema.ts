@@ -35,17 +35,21 @@ export const tenants = pgTable("tenants", {
   // webmcp_disabled: see cache-triggers.ts and migrations 0028 / control 0010), and
   // a change drops that entry on every instance.
   webmcpDisabled: boolean("webmcp_disabled").default(false).notNull(),
-  // Last human-authenticated use of this organization; used to suspend idle automation.
+  // Inactivity policy (multi-tenant only; see api lib/tenant-inactivity-policy.ts).
+  // Last request made with a signed-in session (not an API key).
   lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).defaultNow().notNull(),
-  // Claim lease prevents duplicate reminder sends across API replicas; stale claims are retried.
-  inactiveReminderClaimedAt: timestamp("inactive_reminder_claimed_at", { withTimezone: true }),
-  // Set after the 30-day inactivity reminder is sent; cleared on the next human activity.
-  inactiveReminderSentAt: timestamp("inactive_reminder_sent_at", { withTimezone: true }),
+  // The most recent pause of background automation, [from, resumed). Written when
+  // someone comes back; recurring occurrences due inside it are skipped, not billed.
+  automationPausedFrom: timestamp("automation_paused_from", { withTimezone: true }),
+  automationResumedAt: timestamp("automation_resumed_at", { withTimezone: true }),
+  // Reminder emails sent in the current idle period, and the earliest time of the
+  // next one (NULL: none sent yet). Both reset on the next activity.
+  inactiveReminderCount: integer("inactive_reminder_count").default(0).notNull(),
+  inactiveReminderNextAt: timestamp("inactive_reminder_next_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [
   uniqueIndex("tenants_slug_idx").on(t.slug),
-  index("tenants_inactivity_idx").on(t.status, t.lastActivityAt),
 ]);
 
 // ── Users (moved from schema.ts) ───────────────────────────────

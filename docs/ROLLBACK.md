@@ -13,6 +13,7 @@ Downgrading the application from v0.10.1 to v0.10.0, or from v0.10.0 to v0.9.0, 
 
 | Migration | Name | Risk | Data Loss | Recommended Strategy |
 |-----------|------|------|-----------|---------------------|
+| 0029 | `tenants` inactivity columns and the `skipped_inactive` recurring run status (same change: control 0011, tenant 0014) | Low | Activity and reminder timestamps | Leave in place (older code ignores them) |
 | 0028 | Cache triggers re-installed with `webmcp_disabled` in the `tenants` trigger column list (v0.10.1) | Low | None | Leave in place; if you drop 0027's column, re-create the trigger first (see section 3) |
 | 0027 | `tenants.webmcp_disabled` (v0.10.1) | Low | The organization owners' browser-agent switch | Leave in place (older code ignores it) |
 | 0026 | `idempotency_keys` table (v0.10.1) | Low | Idempotency keys (they live 15 minutes) | Leave in place (older code ignores it) |

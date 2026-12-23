@@ -1,36 +1,41 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AUTOMATION_PAUSE_AFTER_DAYS,
   DAY_MS,
-  INACTIVITY_REMINDER_AFTER_DAYS,
+  isInPauseWindow,
+  pauseWindowOf,
   shouldPauseTenantAutomation,
-  shouldSendTenantInactivityReminder,
 } from "./tenant-inactivity-policy.js";
 
+const now = new Date("2026-12-11T00:00:00.000Z");
+const idleFor = (ms: number) => new Date(now.getTime() - ms);
+
 describe("tenant inactivity policy", () => {
-  const now = new Date("2026-12-11T00:00:00.000Z");
+  beforeEach(() => { vi.stubEnv("MULTI_TENANT", "true"); });
+  afterEach(() => { vi.unstubAllEnvs(); });
 
   it("does not pause automation before seven full days", () => {
-    expect(shouldPauseTenantAutomation(new Date(now.getTime() - AUTOMATION_PAUSE_AFTER_DAYS * DAY_MS + 1), now)).toBe(false);
+    expect(shouldPauseTenantAutomation(idleFor(AUTOMATION_PAUSE_AFTER_DAYS * DAY_MS - 1), now)).toBe(false);
   });
 
   it("pauses automation at seven days", () => {
-    expect(shouldPauseTenantAutomation(new Date(now.getTime() - AUTOMATION_PAUSE_AFTER_DAYS * DAY_MS), now)).toBe(true);
+    expect(shouldPauseTenantAutomation(idleFor(AUTOMATION_PAUSE_AFTER_DAYS * DAY_MS), now)).toBe(true);
   });
 
-  it("sends one reminder at 30 days when no reminder was sent", () => {
-    expect(shouldSendTenantInactivityReminder(
-      new Date(now.getTime() - INACTIVITY_REMINDER_AFTER_DAYS * DAY_MS),
-      null,
-      now,
-    )).toBe(true);
+  it("never pauses a self-hosted install", () => {
+    vi.stubEnv("MULTI_TENANT", "");
+    expect(shouldPauseTenantAutomation(idleFor(365 * DAY_MS), now)).toBe(false);
   });
 
-  it("does not repeat a reminder during the same inactive period", () => {
-    expect(shouldSendTenantInactivityReminder(
-      new Date(now.getTime() - 31 * DAY_MS),
-      new Date(now.getTime() - DAY_MS),
-      now,
-    )).toBe(false);
+  it("has no pause window until someone has returned from a pause", () => {
+    expect(pauseWindowOf({ automationPausedFrom: null, automationResumedAt: null })).toBeNull();
+  });
+
+  it("includes the start of the pause and excludes the return", () => {
+    const w = { from: idleFor(DAY_MS), until: now };
+    expect(isInPauseWindow(w.from, w)).toBe(true);
+    expect(isInPauseWindow(idleFor(1), w)).toBe(true);
+    expect(isInPauseWindow(now, w)).toBe(false);
+    expect(isInPauseWindow(idleFor(DAY_MS + 1), w)).toBe(false);
   });
 });

@@ -559,7 +559,9 @@ export default function RecurringInvoiceDetailScreen() {
             <Text style={styles.emptyText}>No runs yet</Text>
           ) : (
             runs.map((run, i) => {
-              const runStatus = RUN_STATUS_COLORS[run.status] ?? RUN_STATUS_COLORS.failed;
+              // skipped_limit and skipped_inactive both read "Skipped"; the reason is in the message.
+              const statusKey = run.status.startsWith("skipped") ? "skipped" : run.status;
+              const runStatus = RUN_STATUS_COLORS[statusKey] ?? RUN_STATUS_COLORS.failed;
               return (
                 <View key={run.id}>
                   {i > 0 && <View style={styles.detailDivider} />}
@@ -568,7 +570,7 @@ export default function RecurringInvoiceDetailScreen() {
                       <View style={styles.historyRowTop}>
                         <View style={[styles.runStatusBadge, { backgroundColor: runStatus.bg }]}>
                           <Text style={[styles.runStatusText, { color: runStatus.text }]}>
-                            {run.status.charAt(0).toUpperCase() + run.status.slice(1)}
+                            {statusKey.charAt(0).toUpperCase() + statusKey.slice(1)}
                           </Text>
                         </View>
                         {run.invoiceNumber && (

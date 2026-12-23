@@ -14,6 +14,7 @@ import { eq } from "drizzle-orm";
 import { controlDb, getTenantDb, withDedicatedTenantDb, tenants } from "@hisaabo/db";
 import { logger } from "./logger.js";
 import { sweepExpiredIdempotencyKeys } from "./idempotency.js";
+import { shouldPauseTenantAutomation } from "./tenant-inactivity-policy.js";
 
 /** Sweep every tenant database; returns how many expired claims were removed in total. */
 export async function sweepIdempotencyKeysEverywhere(now: Date = new Date()): Promise<number> {
@@ -21,8 +22,13 @@ export async function sweepIdempotencyKeysEverywhere(now: Date = new Date()): Pr
     return sweepExpiredIdempotencyKeys(await getTenantDb("single"), now);
   }
   let removed = 0;
-  const active = await controlDb.select({ id: tenants.id }).from(tenants).where(eq(tenants.status, "active"));
+  const active = await controlDb
+    .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
+    .from(tenants)
+    .where(eq(tenants.status, "active"));
   for (const t of active) {
+    // Idle organizations wait: their leftovers are swept in the first hour after someone returns.
+    if (shouldPauseTenantAutomation(t.lastActivityAt)) continue;
     try {
       removed += await withDedicatedTenantDb(t.id, (db) => sweepExpiredIdempotencyKeys(db, now));
     } catch (err) {

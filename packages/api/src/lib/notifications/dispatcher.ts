@@ -49,6 +49,7 @@ import {
   type Scope,
 } from "@hisaabo/shared";
 import { logger } from "../logger.js";
+import { shouldPauseTenantAutomation } from "../tenant-inactivity-policy.js";
 import { emailService } from "../email.js";
 import { encryptForDevice } from "./push-crypto.js";
 import { getPushProvider, type DevicePlatform, type PushProvider } from "./push-provider.js";
@@ -510,9 +511,12 @@ let running = false;
 let lastFullSweep = 0;
 let lastPrune = 0;
 
-async function activeTenantIds(): Promise<string[]> {
-  const rows = await controlDb.select({ id: tenants.id }).from(tenants).where(eq(tenants.status, "active"));
-  return rows.map((r) => r.id);
+async function activeTenantIds(includeIdle: boolean): Promise<string[]> {
+  const rows = await controlDb
+    .select({ id: tenants.id, lastActivityAt: tenants.lastActivityAt })
+    .from(tenants)
+    .where(eq(tenants.status, "active"));
+  return rows.filter((r) => includeIdle || !shouldPauseTenantAutomation(r.lastActivityAt)).map((r) => r.id);
 }
 
 async function tick(): Promise<void> {
@@ -520,17 +524,20 @@ async function tick(): Promise<void> {
   running = true;
   try {
     const now = Date.now();
-    const prune = now - lastPrune > PRUNE_MS;
+    const fullSweep = isMultiTenant() && now - lastFullSweep > fullSweepMs();
+    // Multi-tenant: prune only on a full sweep, the tick that visits every tenant.
+    const prune = now - lastPrune > PRUNE_MS && (fullSweep || !isMultiTenant());
     if (!isMultiTenant()) {
       drainKickedTenants();
       const db = await getTenantDb("single");
       await dispatchPending(db);
       if (prune) await pruneNotifications(db);
     } else {
-      const fullSweep = now - lastFullSweep > fullSweepMs();
-      const ids = fullSweep ? await activeTenantIds() : drainKickedTenants();
+      // Idle organizations are swept hourly (with the prune) instead of every minute.
+      // One that still emits events (a store order, an API key) is kicked, and served at once.
+      const kicked = drainKickedTenants();
+      const ids = fullSweep ? [...new Set([...kicked, ...(await activeTenantIds(prune))])] : kicked;
       if (fullSweep) {
-        drainKickedTenants();
         lastFullSweep = now;
       }
       for (const id of ids) {

@@ -25,7 +25,7 @@ export const bankTransactionTypeEnum = pgEnum("bank_transaction_type", ["deposit
 export const gstRegistrationTypeEnum = pgEnum("gst_registration_type", ["regular", "composition", "unregistered"]);
 export const recurringFrequencyEnum = pgEnum("recurring_frequency", ["weekly", "biweekly", "monthly", "quarterly", "half_yearly", "yearly", "custom"]);
 export const recurringTemplateStatusEnum = pgEnum("recurring_template_status", ["active", "paused", "completed", "expired"]);
-export const recurringRunStatusEnum = pgEnum("recurring_run_status", ["success", "failed", "skipped_limit"]);
+export const recurringRunStatusEnum = pgEnum("recurring_run_status", ["success", "failed", "skipped_limit", "skipped_inactive"]);
 export const accountTypeEnum = pgEnum("account_type", ["asset", "liability", "equity", "income", "expense"]);
 
 // ── Business ───────────────────────────────────────────────────
