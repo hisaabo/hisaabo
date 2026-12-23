@@ -487,3 +487,7 @@ jobs:
           done
           docker logs once
           exit 1
+
+      - name: Back up and restore the ONCE image
+        if: matrix.image == 'once'
+        run: scripts/test-once-restore.sh hisaabo-once:test
