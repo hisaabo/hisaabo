@@ -123,7 +123,7 @@ function fmt(amount: string | number): string {
   return currencyFormatter.format(typeof amount === "string" ? parseFloat(amount) : amount);
 }
 
-function fmtDate(dateStr: string): string {
+export function fmtDate(dateStr: string): string {
   return dateFormatter.format(new Date(dateStr));
 }
 

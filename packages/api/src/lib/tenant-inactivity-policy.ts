@@ -3,7 +3,8 @@
  *
  *  - After 7 idle days its background automation pauses. When someone returns,
  *    recurring invoices that came due during the pause are skipped, not billed.
- *  - After about 30, 60 and 90 idle days its owners get a reminder email.
+ *  - After 30 idle days its owners get a reminder email, repeated weekly, three at
+ *    most. Anyone signing in resets this: a later idle period starts from zero.
  *
  * Self-hosted installs are exempt: the load is the operator's own, and silently
  * stopping a shop's billing would be worse than running it.
@@ -13,6 +14,7 @@ import { tenants } from "@hisaabo/db";
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const AUTOMATION_PAUSE_AFTER_DAYS = 7;
 export const INACTIVITY_REMINDER_AFTER_DAYS = 30;
+export const INACTIVITY_REMINDER_INTERVAL_DAYS = 7;
 export const MAX_INACTIVITY_REMINDERS = 3;
 
 /** A past pause of automation: `from` inclusive, `until` (the return) exclusive. */

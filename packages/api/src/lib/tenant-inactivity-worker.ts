@@ -1,6 +1,7 @@
 /**
- * Emails an organization's owners after about 30, 60 and 90 days without activity
- * (hosted, multi-tenant mode only).
+ * Emails an organization's owners after 30 days without activity, then weekly,
+ * three times at most (hosted, multi-tenant mode only). Activity resets the count
+ * (tenant-activity.ts).
  *
  * Each reminder is claimed with one conditional UPDATE before it is sent, so
  * replicas never send the same one twice. If no owner could be emailed the claim
@@ -14,6 +15,7 @@ import { logger } from "./logger.js";
 import { getApiPublicUrl } from "./public-url.js";
 import {
   INACTIVITY_REMINDER_AFTER_DAYS,
+  INACTIVITY_REMINDER_INTERVAL_DAYS,
   MAX_INACTIVITY_REMINDERS,
   inactivityPolicyEnabled,
 } from "./tenant-inactivity-policy.js";
@@ -39,7 +41,7 @@ async function remindOwners(tenantId: string): Promise<void> {
     .update(tenants)
     .set({
       inactiveReminderCount: sql`${tenants.inactiveReminderCount} + 1`,
-      inactiveReminderNextAt: sql`now() + ${days(INACTIVITY_REMINDER_AFTER_DAYS)}`,
+      inactiveReminderNextAt: sql`now() + ${days(INACTIVITY_REMINDER_INTERVAL_DAYS)}`,
     })
     .where(and(eq(tenants.id, tenantId), reminderDue))
     .returning({

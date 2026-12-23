@@ -65,6 +65,11 @@ updates:
       # The SDK pins reanimated to an exact version paired with worklets.
       - dependency-name: "react-native-reanimated"
         update-types: ["version-update:semver-patch"]
+      # `cargo tauri build` refuses to run unless this and the `tauri` crate have
+      # the same major.minor, and the two are not always released together. Bump
+      # both by hand (the crate is ignored below as well).
+      - dependency-name: "@tauri-apps/api"
+        update-types: ["version-update:semver-minor"]
       # pdfjs-dist 5.6.83 up to 6.2.108 is affected by GHSA-hq66-cqwq-w95j
       # (arbitrary JS execution from a malicious PDF); 5.5.x is not. The fix
       # is the 6.x major, which is done deliberately in its own PR.
@@ -114,4 +119,7 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # Must match @tauri-apps/api in apps/web (see above).
+      - dependency-name: "tauri"
+        update-types: ["version-update:semver-minor"]
     labels: [desktop]
