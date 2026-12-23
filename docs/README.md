@@ -26,6 +26,7 @@ This folder contains **internal architecture documents, audit reports, and desig
 - [`DEPLOYMENT.md`](DEPLOYMENT.md) — Production deployment guide (Docker, ONCE, Cloudflare Pages)
 - [`UPGRADING.md`](UPGRADING.md) — Version-to-version upgrade steps (read before pulling a new image)
 - [`ROLLBACK.md`](ROLLBACK.md) — Migration rollback and downgrade procedures
+- [`affected-records-report.md`](affected-records-report.md) — Read-only report of records left behind by fixed data bugs
 
 ## Feature Reference
 

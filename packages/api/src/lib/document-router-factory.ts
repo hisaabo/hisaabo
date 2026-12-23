@@ -4,7 +4,6 @@ import { TRPCError } from "@trpc/server";
 import {
   invoices,
   invoiceItems,
-  items,
   businesses,
   parties,
 } from "@hisaabo/db";
@@ -26,6 +25,7 @@ import { assertNoPaymentsOrActiveIrn } from "./invoice-unlink-guard.js";
 import { applyDocumentCancel, staleEInvoiceErrorPatch } from "./invoice-cancel.js";
 import { buildBusinessDateFilter } from "./business-date.js";
 import { reverseDocumentStockEffect } from "./document-stock-reversal.js";
+import { assertInvoiceOwned, assertLineItemsOwned } from "./ownership.js";
 import { applyStockDeltas } from "./stock-adjust.js";
 import { isPurchaseReversal, recordPurchaseReversalItc, removePurchaseReversalItc } from "./itc-reversal-entries.js";
 
@@ -213,22 +213,15 @@ export function createDocumentRouter(config: DocumentRouterConfig) {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Party not found in this business" });
           }
 
-          // Security: validate that every itemId in line items belongs to the current business.
+          // Security: validate that every itemId and variantId in line items belongs to the current business.
           // Soft-delete note: mirrors `invoice.ts` — this is an ownership
           // check, not an active-state check. Allowing soft-deleted items
           // keeps backdated document creation (CLI, imports, historical
           // re-entry) functional.
-          const createLineItemIds = input.lineItems
-            .map((li) => li.itemId)
-            .filter((id): id is string => Boolean(id));
-          if (createLineItemIds.length > 0) {
-            const ownedItems = await tx.select({ id: items.id })
-              .from(items)
-              .where(and(inArray(items.id, createLineItemIds), eq(items.businessId, ctx.businessId)));
-            if (ownedItems.length !== new Set(createLineItemIds).size) {
-              throw new TRPCError({ code: "BAD_REQUEST", message: "One or more items do not belong to this business" });
-            }
-          }
+          await assertLineItemsOwned(tx, ctx.businessId, input.lineItems);
+
+          // Security: the document a note, return or challan refers to must be this business's own.
+          await assertInvoiceOwned(tx, ctx.businessId, input.referenceDocumentId, "Referenced invoice not found");
 
           // Determine prefix/counter columns for this document type
           const cols = bizColumns[docType as KnownDocType];

@@ -4,6 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { salesTargets, invoices, invoiceItems } from "@hisaabo/db";
 import type { TenantDatabase } from "../trpc.js";
 import { router, viewerProcedure, adminProcedure } from "../trpc.js";
+import { assertItemOwned } from "../lib/ownership.js";
 import { requireCan, type AppAbility } from "../lib/permissions.js";
 import { logAudit } from "../lib/audit.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
@@ -173,6 +174,8 @@ export const targetRouter = router({
       });
     }
 
+    await assertItemOwned(ctx.db, ctx.businessId, input.itemId);
+
     const [target] = await ctx.db
       .insert(salesTargets)
       .values({
@@ -300,6 +303,8 @@ export const targetRouter = router({
     if (!existing) {
       throw new TRPCError({ code: "NOT_FOUND", message: "Target not found" });
     }
+
+    await assertItemOwned(ctx.db, ctx.businessId, fields.itemId);
 
     const updateData: Record<string, unknown> = {
       updatedAt: new Date(),

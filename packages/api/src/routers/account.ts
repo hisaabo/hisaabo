@@ -4,6 +4,7 @@ import { TRPCError } from "@trpc/server";
 import { chartOfAccounts } from "@hisaabo/db";
 import { createAccountSchema, updateAccountSchema } from "@hisaabo/shared";
 import { router, viewerProcedure, adminProcedure } from "../trpc.js";
+import { assertLedgerAccountOwned } from "../lib/ownership.js";
 import { requireCan } from "../lib/permissions.js";
 import { TDS_RECEIVABLE_CODE, TDS_RECEIVABLE_NAME } from "../lib/tds-sections.js";
 
@@ -21,6 +22,7 @@ export const accountRouter = router({
     .input(createAccountSchema)
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "create", "Account");
+      await assertLedgerAccountOwned(ctx.db, ctx.businessId, input.parentId);
       const [account] = await ctx.db
         .insert(chartOfAccounts)
         .values({

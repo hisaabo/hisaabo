@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { router, publicProcedure, protectedProcedure, tenantProcedure } from "../trpc.js";
 import { getSessionIdFromRequest } from "../context.js";
 import { cacheBus } from "../lib/cache/bus.js";
-import { requireTenantRole, ADMIN_ROLES, OWNER_ROLES } from "../lib/tenant-access.js";
+import { rejectApiKeyForOrgMembership, requireTenantRole, ADMIN_ROLES, OWNER_ROLES } from "../lib/tenant-access.js";
 import { normalizeEmail, emailEq } from "../lib/normalize-email.js";
 import { emailService } from "../lib/email.js";
 import { lockSignup, isOpenSignupEnabled, hasPendingInvitation, SIGNUP_CLOSED_MESSAGE } from "../lib/signup-policy.js";
@@ -143,6 +143,7 @@ export const tenantRouter = router({
   // Create a new organization for the authenticated user.
   // User becomes the owner. In self-hosted mode, joins the default tenant instead.
   create: protectedProcedure.mutation(async ({ ctx }) => {
+    rejectApiKeyForOrgMembership(ctx);
     await enforceOrgCreationLimit(ctx.user.id);
     const displayName = ctx.user.name ?? ctx.user.email.split("@")[0];
 
@@ -307,6 +308,8 @@ export const tenantRouter = router({
       .where(and(
         eq(tenantMembers.userId, ctx.user.id),
         eq(tenants.status, "active"),
+        // an API key sees only its own organisation
+        ctx.viaApiKey ? eq(tenants.id, ctx.tenantId!) : undefined,
       ));
     return memberships;
   }),
@@ -314,6 +317,7 @@ export const tenantRouter = router({
   // Pending invitations for the authenticated user's email.
   // Used by the NoOrgScreen to show "You've been invited to [Org]".
   myInvitations: protectedProcedure.query(async ({ ctx }) => {
+    rejectApiKeyForOrgMembership(ctx);
     const pending = await controlDb.select({
       id: invitations.id,
       tenantName: tenants.name,
@@ -335,6 +339,7 @@ export const tenantRouter = router({
   acceptById: protectedProcedure
     .input(z.object({ invitationId: z.string().uuid() }))
     .mutation(async ({ input, ctx }) => {
+      rejectApiKeyForOrgMembership(ctx);
       const [invitation] = await controlDb.select()
         .from(invitations)
         .where(and(
@@ -569,6 +574,7 @@ export const tenantRouter = router({
   acceptInvitation: protectedProcedure
     .input(z.object({ token: z.string() }))
     .mutation(async ({ input, ctx }) => {
+      rejectApiKeyForOrgMembership(ctx);
       const tokenHash = hashInvitationToken(input.token);
       const [invitation] = await controlDb.select()
         .from(invitations)
