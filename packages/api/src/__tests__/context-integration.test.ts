@@ -30,7 +30,7 @@
 import { describe, it, expect, afterAll, beforeEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { nanoid } from "nanoid";
-import { sessions, accessTokens } from "@hisaabo/db";
+import { sessions, accessTokens, tenants } from "@hisaabo/db";
 import { randomBytes } from "node:crypto";
 
 import { createUser, createTenant, addMember } from "./helpers/fixtures.js";
@@ -117,6 +117,28 @@ async function insertAccessToken(sessionId: string, expiresAt: Date): Promise<st
   await db.insert(accessTokens).values({ id, sessionId, expiresAt });
   return id;
 }
+
+describe("createContext — tenant activity tracking", () => {
+  it("updates tenant activity and clears an old inactivity reminder on a human session request", async () => {
+    const db = getControlDb();
+    const user = await createUser();
+    const idleSince = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000);
+    const tenant = await createTenant({
+      lastActivityAt: idleSince,
+      inactiveReminderClaimedAt: new Date(idleSince.getTime() + 31 * 24 * 60 * 60 * 1000),
+      inactiveReminderSentAt: new Date(idleSince.getTime() + 31 * 24 * 60 * 60 * 1000),
+    });
+    await addMember(tenant.id, user.id, "owner");
+    const sessionId = await insertBearerSession(user.id, tenant.id);
+    const ctx = await resolveContext(makeBearerReq(sessionId));
+
+    expect(ctx.user?.id).toBe(user.id);
+    const [updated] = await db.select().from(tenants).where(eq(tenants.id, tenant.id));
+    expect(updated!.lastActivityAt.getTime()).toBeGreaterThan(idleSince.getTime());
+    expect(updated!.inactiveReminderClaimedAt).toBeNull();
+    expect(updated!.inactiveReminderSentAt).toBeNull();
+  });
+});
 
 // ── Shared world ─────────────────────────────────────────────────────────────
 
