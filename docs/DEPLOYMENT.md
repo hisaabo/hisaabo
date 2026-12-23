@@ -654,10 +654,10 @@ Desktop, mobile and the CLI do not show a password or magic-link form. They open
 
 ## ONCE all-in-one image
 
-`Dockerfile.once` bundles PostgreSQL 16, the API and the background job worker under s6-overlay (the worker is its own s6 service and waits for the API's migrations). Persistent state lives in `/storage` (`pgdata`, `run`, `backups`, `wal_archive`, `secrets`).
+`Dockerfile.once` bundles PostgreSQL 16, the API and the background job worker under s6-overlay (the worker is its own s6 service and waits for the API's migrations). Persistent state lives in `/storage` (`pgdata`, `run`, `backups`, `objects`, `secrets`).
 
 - **Database password:** PostgreSQL uses `scram-sha-256` for the local socket, `127.0.0.1` and `::1`; `trust` is never used. A random password is generated on first boot and kept at `/storage/secrets/pg_app_password` (mode `0600`). The API, migrations and the `/hooks/pre-backup` and `/hooks/post-restore` hooks read it automatically, so no configuration is needed.
 - **Upgrading an existing install:** on the first boot of the new image the password is created and applied and `pg_hba.conf` is rewritten; the previous file is kept as `/storage/pgdata/pg_hba.conf.bak.<timestamp>`. Later boots change nothing.
 - **Connecting by hand:** `docker exec -it <container> sh -c 'PGPASSWORD=$(cat /storage/secrets/pg_app_password) psql -h /storage/run -U postgres hisaabo'`.
-- **Backups:** ONCE backs up all of `/storage`, which includes the password file and the database. Treat backups as sensitive.
+- **Backups:** ONCE backs up all of `/storage`, which includes the password file and the database. Treat backups as sensitive. Restoring, by ONCE or by hand, is described in [ROLLBACK.md](./ROLLBACK.md#once-container).
 - **Rotation:** delete `/storage/secrets/pg_app_password` and restart the container; a new password is generated and applied.
