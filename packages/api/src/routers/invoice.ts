@@ -10,6 +10,7 @@ import { claimIdempotencyKey, completeIdempotencyKey, replayedRecordGone } from 
 import { applyDocumentCancel, applyInvoiceCancel, reverseDocumentEffects, staleEInvoiceErrorPatch } from "../lib/invoice-cancel.js";
 import { DOCUMENT_STOCK_EFFECT } from "../lib/document-stock-reversal.js";
 import { assertNoPaymentsOrActiveIrn } from "../lib/invoice-unlink-guard.js";
+import { assertTotalCoversPaid, statusAfterTotalChange } from "../lib/invoice-total-change.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
 import { IRPClient, IRPError } from "../lib/irp-client.js";
@@ -845,6 +846,10 @@ export const invoiceRouter = router({
           if (!partyCheck) {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Party not found in this business" });
           }
+          // payment.create refuses an invoice of another party; an edit must not get there either.
+          if (input.partyId !== existing.partyId && money.isPositive(existing.amountPaid)) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Cannot change the party while payments are allocated to this invoice. Remove payments first." });
+          }
         }
 
         // Security: validate itemIds in line items belong to this business.
@@ -941,9 +946,7 @@ export const invoiceRouter = router({
           });
           if (totalsError) throw new TRPCError({ code: "BAD_REQUEST", message: totalsError });
           const totals = calcInvoiceTotals(totalsInput);
-          if (money.compare(totals.total, existing.amountPaid) < 0) {
-            throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice total cannot be less than the amount already paid" });
-          }
+          assertTotalCoversPaid(existing.totalAmount, totals.total, existing.amountPaid);
 
           // Step 1: Read old line items to reverse their stock impact
           const oldLineItems = await tx.select({
@@ -1004,6 +1007,38 @@ export const invoiceRouter = router({
           updates.taxAmount = totals.taxTotal;
           updates.discountAmount = totals.invoiceDiscountAmount;
           updates.totalAmount = totals.total;
+        } else if (input.charges !== undefined || input.roundOff !== undefined || input.invoiceDiscount !== undefined) {
+          // No new lines, but another part of the total changed: move the total by the
+          // difference (the lines, and so subtotal and tax, stay as saved).
+          const chargesSum = (list: unknown) =>
+            money.sum(((list as Array<{ amount: string }> | null) ?? []).map((c) => c.amount));
+          let total = existing.totalAmount;
+          if (input.charges !== undefined) {
+            total = money.add(money.sub(total, chargesSum(existing.charges)), chargesSum(updates.charges));
+          }
+          if (input.roundOff !== undefined) {
+            total = money.add(money.sub(total, existing.roundOff ?? "0"), input.roundOff);
+          }
+          if (input.invoiceDiscount !== undefined) {
+            const isPercent = input.invoiceDiscountType === "percent";
+            if (isPercent && money.compare(input.invoiceDiscount, "100") > 0) {
+              throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice discount cannot exceed 100%" });
+            }
+            const discount = isPercent ? money.percent(existing.subtotal, input.invoiceDiscount) : input.invoiceDiscount;
+            if (money.compare(discount, money.add(existing.subtotal, existing.taxAmount)) > 0) {
+              throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice discount cannot exceed the invoice subtotal plus tax" });
+            }
+            total = money.sub(money.add(total, existing.discountAmount), discount);
+            updates.discountAmount = discount;
+          }
+          if (money.compare(total, "0") < 0) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice total cannot be negative" });
+          }
+          assertTotalCoversPaid(existing.totalAmount, total, existing.amountPaid);
+          updates.totalAmount = total;
+        }
+        if (updates.totalAmount !== undefined) {
+          updates.status = statusAfterTotalChange(existing.status, updates.totalAmount, existing.amountPaid);
         }
 
         // 5. Apply update

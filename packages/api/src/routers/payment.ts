@@ -637,10 +637,12 @@ export const paymentRouter = router({
   update: memberProcedure.input(updatePaymentSchema).mutation(async ({ input, ctx }) => {
     requireCan(ctx.ability, "update", "Payment");
     const updated = await ctx.db.transaction(async (tx) => {
-      // 1. Fetch the existing payment
+      // 1. Fetch the existing payment. A deleted payment is not editable: its
+      // allocations and bank transaction are already reversed, and an edit would
+      // book them again for a payment that stays deleted.
       const [existing] = await tx.select()
         .from(payments)
-        .where(and(eq(payments.id, input.id), eq(payments.businessId, ctx.businessId)))
+        .where(and(eq(payments.id, input.id), eq(payments.businessId, ctx.businessId), isNull(payments.deletedAt)))
         .for("update")
         .limit(1);
 
@@ -913,9 +915,13 @@ export const paymentRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "delete", "Payment");
       const result = await ctx.db.transaction(async (tx) => {
+        // Row lock before reading allocations: a concurrent delete, update or
+        // assignAccount of this payment waits here, then sees the committed
+        // result, so its effects are reversed exactly once.
         const [payment] = await tx.select()
           .from(payments)
           .where(and(eq(payments.id, input.id), eq(payments.businessId, ctx.businessId)))
+          .for("update")
           .limit(1);
 
         if (!payment) return { success: false, payment: null };
@@ -1094,17 +1100,15 @@ export const paymentRouter = router({
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "update", "Payment");
       const result = await ctx.db.transaction(async (tx) => {
-        // Verify bank account exists and belongs to this business
-        const [account] = await tx.select({
-          id: bankAccounts.id,
-          currentBalance: bankAccounts.currentBalance,
-        })
+        // Verify bank account exists and belongs to this business. Not locked here:
+        // update and delete lock the payment first and the account second, so this
+        // must too (see below), or the two could deadlock.
+        const [account] = await tx.select({ id: bankAccounts.id })
           .from(bankAccounts)
           .where(and(
             eq(bankAccounts.id, input.bankAccountId),
             eq(bankAccounts.businessId, ctx.businessId),
           ))
-          .for("update")
           .limit(1);
 
         if (!account) throw new TRPCError({ code: "NOT_FOUND", message: "Account not found" });
@@ -1138,11 +1142,14 @@ export const paymentRouter = router({
 
         // Load every eligible payment (untracked and owned by this business) up front.
         // Chunked so "allMatching" cannot exceed the Postgres bind-parameter limit.
+        // Rows are locked in id order (concurrent calls cannot deadlock). A payment that
+        // another request assigned or deleted while we waited no longer matches the
+        // conditions and is skipped, so no payment is deposited twice.
         const uniqueIds = [...new Set(paymentIds)];
         const pmts: Array<{
           id: string; amount: string; paymentDate: Date; paymentNumber: string | null; invoiceId: string | null;
         }> = [];
-        for (const ids of chunk(uniqueIds, ASSIGN_CHUNK_SIZE)) {
+        for (const ids of chunk([...uniqueIds].sort(), ASSIGN_CHUNK_SIZE)) {
           pmts.push(...await tx.select({
             id: payments.id,
             amount: payments.amount,
@@ -1155,7 +1162,9 @@ export const paymentRouter = router({
               eq(payments.businessId, ctx.businessId),
               isNull(payments.deletedAt),
               sql`${payments.bankAccountId} IS NULL`,
-            )));
+            ))
+            .orderBy(payments.id)
+            .for("update"));
         }
         // Keep the caller's ordering; unknown or already-assigned ids are skipped.
         const order = new Map(uniqueIds.map((id, i) => [id, i]));
