@@ -2,6 +2,7 @@ import { z } from "zod";
 import { eq, and, desc, sql } from "drizzle-orm";
 import { shipments, invoices, parties } from "@hisaabo/db";
 import { router, memberProcedure, viewerProcedure, adminProcedure } from "../trpc.js";
+import { assertInvoiceOwned, assertPartyOwned } from "../lib/ownership.js";
 import { requireCan } from "../lib/permissions.js";
 import { logAudit } from "../lib/audit.js";
 import { upsertShipmentCharge, removeShipmentCharge } from "../lib/shipment-invoice-sync.js";
@@ -70,8 +71,8 @@ export const shipmentRouter = router({
           partyName: parties.name,
         })
           .from(shipments)
-          .leftJoin(invoices, eq(invoices.id, shipments.invoiceId))
-          .leftJoin(parties, eq(parties.id, shipments.partyId))
+          .leftJoin(invoices, and(eq(invoices.id, shipments.invoiceId), eq(invoices.businessId, ctx.businessId)))
+          .leftJoin(parties, and(eq(parties.id, shipments.partyId), eq(parties.businessId, ctx.businessId)))
           .where(and(...conditions))
           .orderBy(desc(shipments.createdAt), desc(shipments.id))
           .limit(input.limit)
@@ -112,8 +113,8 @@ export const shipmentRouter = router({
         partyName: parties.name,
       })
         .from(shipments)
-        .leftJoin(invoices, eq(invoices.id, shipments.invoiceId))
-        .leftJoin(parties, eq(parties.id, shipments.partyId))
+        .leftJoin(invoices, and(eq(invoices.id, shipments.invoiceId), eq(invoices.businessId, ctx.businessId)))
+        .leftJoin(parties, and(eq(parties.id, shipments.partyId), eq(parties.businessId, ctx.businessId)))
         .where(and(eq(shipments.id, input.id), eq(shipments.businessId, ctx.businessId)))
         .limit(1);
       return row ?? null;
@@ -144,6 +145,9 @@ export const shipmentRouter = router({
       const autoUrl = buildTrackingUrl(input.carrier || null, input.trackingNumber || null);
 
       const shipment = await ctx.db.transaction(async (tx) => {
+        await assertPartyOwned(tx, ctx.businessId, input.partyId);
+        await assertInvoiceOwned(tx, ctx.businessId, input.invoiceId);
+
         // Block creation if invoice is paid (pre-check before row-lock in sync helper)
         if (input.invoiceId) {
           const [inv] = await tx

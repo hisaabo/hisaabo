@@ -1703,3 +1703,40 @@ describe("Test 10: TDS allocations, TAN and section configs round-trip", () => {
     expect(await db.select().from(tdsSectionConfigs)).toHaveLength(0);
   }, 60_000);
 });
+
+// =============================================================================
+// TEST 11 — A business created while the archive is uploading is never touched
+// =============================================================================
+
+describe("Test 11: a business that appears during the upload keeps its owner", () => {
+  beforeEach(async () => {
+    await truncateAllTables();
+  });
+
+  it("refuses the import inside its transaction and leaves the other business alone", async () => {
+    const db = getTenantTestDb();
+    const owner = await createOwner("t11-src");
+    const tenant = await createTestTenant("Source Corp T11");
+    await enrollMember(tenant.id, owner.id);
+    await seedBusiness(owner.id, "T11");
+    const caller = buildCaller({ userId: owner.id, email: owner.email, name: "T11 Owner", tenantId: tenant.id });
+    const { token } = await caller.selfExport.request({ tenantId: tenant.id });
+    const tarGz = Buffer.from(await (await httpExport(tenant.id, token)).arrayBuffer());
+
+    const { getTestClient } = await import("../helpers/test-db.js");
+    await getTestClient()`TRUNCATE TABLE businesses CASCADE`;
+    // The HTTP route's own empty check has passed; another organisation then creates this one.
+    const other = await createOwner("t11-other");
+    const otherBiz = await seedBusiness(other.id, "Other");
+
+    const { importTenantBackup } = await import("../../lib/importEngine.js");
+    const { logger } = await import("../../lib/logger.js");
+    const result = await importTenantBackup(db as never, Readable.from(zlib.gunzipSync(tarGz)), logger, owner.id);
+
+    expect(result.status).toBe("failed");
+    expect(JSON.stringify(result.errors)).toContain("TARGET_NOT_EMPTY");
+    const rows = await db.select().from(businesses);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: otherBiz.id, createdByUserId: other.id });
+  }, 60_000);
+});

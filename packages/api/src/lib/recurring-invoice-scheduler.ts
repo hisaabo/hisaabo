@@ -23,7 +23,14 @@ import {
   recurringInvoiceTemplates,
   recurringInvoiceRuns,
 } from "@hisaabo/db";
-import { generateInvoiceInTx, toTemplateRow, computeNextRunDate, templateAnchor, type TenantTx } from "./recurring-invoice-generator.js";
+import {
+  generateInvoiceInTx,
+  isScheduleFinished,
+  toTemplateRow,
+  computeNextRunDate,
+  templateAnchor,
+  type TenantTx,
+} from "./recurring-invoice-generator.js";
 import { RECURRING_RUNS_PER_MONTH_FREE } from "./plan-limits.js";
 import { businessYearMonth, businessMonthStart, businessDateOf } from "@hisaabo/shared";
 
@@ -110,6 +117,14 @@ async function processOccurrence(db: SchedulerDb, templateId: string, paused: Pa
         .for("update", { skipLocked: true });
       if (!tpl) return false; // no longer due, or another runner holds the lock
       claimed.tpl = tpl;
+
+      // The end date or maximum may have been lowered since the last run: close it unbilled.
+      if (isScheduleFinished(toTemplateRow(tpl))) {
+        await tx.update(recurringInvoiceTemplates)
+          .set({ status: "completed", updatedAt: new Date() })
+          .where(eq(recurringInvoiceTemplates.id, tpl.id));
+        return false;
+      }
 
       if (paused && isInPauseWindow(tpl.nextRunDate, paused)) return skipPausedOccurrences(tx, tpl, paused);
 
@@ -213,7 +228,7 @@ async function skipPausedOccurrences(
     const following = computeNextRunDate(next, tpl.frequency, tpl.customIntervalDays, anchor);
     if (following.getTime() <= next.getTime()) throw new Error(`Recurring schedule does not advance: ${tpl.frequency}`);
     next = following;
-    finished = !!tpl.endDate && businessDateOf(next) > businessDateOf(tpl.endDate);
+    finished = isScheduleFinished({ ...toTemplateRow(tpl), nextRunDate: next });
   }
   await tx.insert(recurringInvoiceRuns).values(skipped.map((scheduledFor) => ({
     templateId: tpl.id,

@@ -5,6 +5,7 @@
 **Scope**: All tRPC procedures and REST endpoints in `packages/api/src/`
 **Result summary**: 2 HIGH, 3 MEDIUM findings — all fixed in this audit session
 **Addendum (v0.10.1)**: tenant database naming and access, the business creator rule and the business plan-limit race; see [v0.10.1 addendum](#v0101-addendum-tenant-database-access-business-ownership-plan-limit-race)
+**Addendum (2026-12)**: references stored without an ownership check, planted bank transactions, API key scope; see [2026-12 addendum](#2026-12-addendum-stored-references-and-api-key-scope)
 
 ---
 
@@ -390,6 +391,27 @@ Applied unconditionally it was a defect on cloud: `tenant.removeMember` only pro
 ### F-P7 (LOW): plan-limit race on business creation
 
 `enforceBusinessLimit` counted in one transaction and `business.create` inserted in another, so N concurrent creates on a plan with a limit of 1 all passed the count and all inserted. **Fixed:** the count and the insert share one transaction under `pg_advisory_xact_lock(hashtext('business-create'))` on the tenant database. Test: `business-limit-race.test.ts` (six concurrent creates on a free tenant give exactly one business; fails without the lock).
+
+---
+
+## 2026-12 addendum: stored references and API key scope
+
+All findings below needed a legitimate member of one business who knew the UUID of the other business's record. Businesses are only reachable this way when they share a database (one organisation, or a self-hosted database with several), except for the API key finding. Every fix has a test in `cross-business-references.test.ts` (or the file named) that fails without it.
+
+| Severity | Finding | Fix |
+|---|---|---|
+| HIGH | A recurring template could name another business's variant; running it moved that variant's stock | Items and variants checked on create, update and run; `applyStockDeltas` now requires a `businessId` |
+| HIGH | A bank transaction entered by hand with `referenceType: "payment"` and another business's payment id was reversed in place of the genuine one when that payment was edited or deleted | Payment lookups scoped by business; the system reference types cannot be entered by hand |
+| MEDIUM | An API key of one organisation could export, or import into, another organisation its user owns | Keys are held to their own organisation; they cannot create, join or list others |
+| MEDIUM | `shipment.create` stored another business's party or invoice, and the list showed the party name and invoice number | Both checked; the joins are scoped |
+| MEDIUM | `bankRecon.summary` opened any business's import; `manualMatch` accepted any record id | Scoped (`workflow-invariants.test.ts`) |
+| LOW | A debit note, quotation, challan or proforma could refer to another business's invoice; GSTR-1 printed its number | Reference checked for every type; lookup scoped |
+| LOW | A self-import into an empty shared database could take over a business created during the upload | Emptiness is checked again inside the transaction, under the `business-create` lock (`selfExportImport.test.ts`) |
+| LOW | Foreign ids were stored (without a known leak) by expenses, categorisation rules, targets, ledger accounts, stock adjustments and document lines | Checked through `lib/ownership.ts` |
+
+The e-way bill token cache is now keyed by business and GSTIN, so a changed GSTIN never reuses the previous one's token.
+
+**Not changed, residual:** on a self-hosted database shared by several organisations, a person who created businesses in one and then joins another makes those businesses reachable from the second (the creator rule above). This needs `businesses.tenant_id`.
 
 ---
 

@@ -229,8 +229,13 @@ export const itcRouter = router({
           notes: input.notes ?? null,
           updatedAt: new Date(),
         })
-        .where(eq(itcLedgerEntries.id, entry.id))
+        // The status is checked again by the write: the invoice may have been cancelled
+        // (entry "reversed") since the read above.
+        .where(and(eq(itcLedgerEntries.id, entry.id), eq(itcLedgerEntries.status, "available")))
         .returning();
+      if (!updated) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "No available ITC entry found for this invoice" });
+      }
 
       return updated;
     }),
@@ -269,8 +274,13 @@ export const itcRouter = router({
           blockReason: null,
           updatedAt: new Date(),
         })
-        .where(eq(itcLedgerEntries.id, entry.id))
+        // The status is checked again by the write: the invoice may have been cancelled
+        // (entry "reversed") since the read above.
+        .where(and(eq(itcLedgerEntries.id, entry.id), eq(itcLedgerEntries.status, "blocked")))
         .returning();
+      if (!updated) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "No blocked ITC entry found for this invoice" });
+      }
 
       return updated;
     }),

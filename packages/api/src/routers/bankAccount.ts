@@ -16,6 +16,9 @@ import { requireCan } from "../lib/permissions.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
 import { logAudit } from "../lib/audit.js";
 
+/** Reference types written by the payment, expense and gateway code only. */
+const SYSTEM_REFERENCE_TYPES = new Set(["payment", "expense", "gateway_charge", "gateway_settlement"]);
+
 export const bankAccountRouter = router({
   // ── Accounts ────────────────────────────────────────────────
 
@@ -323,6 +326,11 @@ export const bankAccountRouter = router({
     .input(createBankTransactionSchema)
     .mutation(async ({ input, ctx }) => {
       requireCan(ctx.ability, "create", "BankTransaction");
+      // These types mark the bank side of a payment or expense, and are what editing or
+      // deleting that record reverses. A hand-made one would be reversed in its place.
+      if (input.referenceType && SYSTEM_REFERENCE_TYPES.has(input.referenceType)) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: `Reference type "${input.referenceType}" is reserved` });
+      }
       const txn = await ctx.db.transaction(async (tx) => {
         // Lock account row for atomic balance update
         const [account] = await tx

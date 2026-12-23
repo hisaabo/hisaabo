@@ -1,4 +1,4 @@
-import { eq, and, sql, desc, ilike, or, isNull, inArray } from "drizzle-orm";
+import { eq, and, sql, desc, ilike, or, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { expenses, bankAccounts, bankTransactions } from "@hisaabo/db";
@@ -6,20 +6,10 @@ import { createExpenseSchema, paginationSchema, partialWithoutDefaults, money } 
 import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
 import { requireCan } from "../lib/permissions.js";
 import { logAudit } from "../lib/audit.js";
+import { accountForMode, withdrawForExpense } from "../lib/expense-bank.js";
+import { releaseStatementMatches } from "../lib/statement-matches.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
-
-// Map payment mode to the bank account type(s) to search for.
-// Returns null when no bank debit should be created.
-function modeToAccountTypes(mode: string): Array<"cash" | "savings" | "current" | "upi"> | null {
-  switch (mode) {
-    case "cash":    return ["cash"];
-    case "bank":    return ["savings", "current"];
-    case "upi":     return ["upi"];
-    case "cheque":  return ["savings", "current"];
-    default:        return null; // "other" and unknown modes — skip
-  }
-}
 
 export const expenseRouter = router({
   list: viewerProcedure
@@ -74,64 +64,8 @@ export const expenseRouter = router({
       // ── Bank account debit ─────────────────────────────────────────
       // If bankAccountId is explicitly provided, use it directly;
       // otherwise auto-resolve from payment mode.
-      let targetAccountId: string | null = null;
-
-      if (input.bankAccountId) {
-        targetAccountId = input.bankAccountId;
-      } else {
-        const accountTypes = modeToAccountTypes(input.mode);
-        if (accountTypes) {
-          const [resolved] = await tx
-            .select({ id: bankAccounts.id })
-            .from(bankAccounts)
-            .where(
-              and(
-                eq(bankAccounts.businessId, ctx.businessId),
-                inArray(bankAccounts.accountType, accountTypes)
-              )
-            )
-            .orderBy(
-              sql`${bankAccounts.isDefault} DESC`,
-              bankAccounts.createdAt
-            )
-            .limit(1);
-          targetAccountId = resolved?.id ?? null;
-        }
-      }
-
-      if (targetAccountId) {
-        const [account] = await tx
-          .select({ id: bankAccounts.id, currentBalance: bankAccounts.currentBalance })
-          .from(bankAccounts)
-          .where(
-            and(
-              eq(bankAccounts.id, targetAccountId),
-              eq(bankAccounts.businessId, ctx.businessId),
-            )
-          )
-          .for("update")
-          .limit(1);
-
-        if (account) {
-          const newBalance = money.sub(account.currentBalance, input.amount);
-
-          await tx.insert(bankTransactions).values({
-            businessId: ctx.businessId,
-            bankAccountId: account.id,
-            type: "withdrawal",
-            amount: input.amount,
-            description: `Expense: ${input.category}${input.description ? ` — ${input.description}` : ""}`,
-            referenceType: "expense",
-            referenceId: newExpense.id,
-            transactionDate: newExpense.expenseDate,
-          });
-
-          await tx
-            .update(bankAccounts)
-            .set({ currentBalance: newBalance, updatedAt: new Date() })
-            .where(eq(bankAccounts.id, account.id));
-        }
-      }
+      const accountId = input.bankAccountId ?? await accountForMode(tx, ctx.businessId, input.mode);
+      if (accountId) await withdrawForExpense(tx, newExpense, accountId);
 
       return newExpense;
     });
@@ -156,9 +90,11 @@ export const expenseRouter = router({
       requireCan(ctx.ability, "update", "Expense");
 
       const updated = await ctx.db.transaction(async (tx) => {
+        // A deleted expense is not editable: its withdrawal is already reversed, and an
+        // edit would take the money out again for an expense that stays deleted.
         const [existing] = await tx.select()
           .from(expenses)
-          .where(and(eq(expenses.id, input.id), eq(expenses.businessId, ctx.businessId)))
+          .where(and(eq(expenses.id, input.id), eq(expenses.businessId, ctx.businessId), isNull(expenses.deletedAt)))
           .for("update")
           .limit(1);
 
@@ -195,7 +131,6 @@ export const expenseRouter = router({
         }
 
         // Update the expense
-        const newAmount = input.data.amount ?? existing.amount;
         const newMode = input.data.mode ?? existing.mode;
 
         const [result] = await tx.update(expenses)
@@ -207,38 +142,12 @@ export const expenseRouter = router({
           .returning();
 
         // Create new bank transaction with updated values
-        const accountTypes = modeToAccountTypes(newMode);
-        if (accountTypes) {
-          const [account] = await tx
-            .select({ id: bankAccounts.id, currentBalance: bankAccounts.currentBalance })
-            .from(bankAccounts)
-            .where(and(
-              eq(bankAccounts.businessId, ctx.businessId),
-              inArray(bankAccounts.accountType, accountTypes),
-            ))
-            .orderBy(sql`${bankAccounts.isDefault} DESC`, bankAccounts.createdAt)
-            .for("update")
-            .limit(1);
-
-          if (account) {
-            const newBalance = money.sub(account.currentBalance, newAmount);
-
-            await tx.insert(bankTransactions).values({
-              businessId: ctx.businessId,
-              bankAccountId: account.id,
-              type: "withdrawal",
-              amount: newAmount,
-              description: `Expense: ${result.category}${result.description ? ` — ${result.description}` : ""}`,
-              referenceType: "expense",
-              referenceId: result.id,
-              transactionDate: result.expenseDate,
-            });
-
-            await tx.update(bankAccounts)
-              .set({ currentBalance: newBalance, updatedAt: new Date() })
-              .where(eq(bankAccounts.id, account.id));
-          }
-        }
+        // An account named in the edit wins; otherwise the money stays with the account it
+        // was paid from, unless the mode changed (then the account for the new mode).
+        const accountId = input.data.bankAccountId
+          ?? (oldBankTx && newMode === existing.mode ? oldBankTx.bankAccountId : null)
+          ?? await accountForMode(tx, ctx.businessId, newMode);
+        if (accountId) await withdrawForExpense(tx, result, accountId);
 
         return result;
       });
@@ -318,6 +227,10 @@ export const expenseRouter = router({
             .delete(bankTransactions)
             .where(eq(bankTransactions.id, originalTx.id));
         }
+        await releaseStatementMatches(tx, ctx.businessId, {
+          expenseIds: [input.id],
+          bankTransactionIds: originalTx ? [originalTx.id] : [],
+        });
       });
 
       logAudit(ctx.db, {

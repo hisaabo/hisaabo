@@ -747,14 +747,17 @@ export const journalEntryLineSchema = z.object({
   narration: z.string().max(500).optional(),
 });
 
+/** Debits equal credits, to the paisa (exact integer arithmetic, no float tolerance). */
+export function isJournalBalanced(lines: ReadonlyArray<{ debit: string; credit: string }>): boolean {
+  return money.compare(money.sum(lines.map((l) => l.debit)), money.sum(lines.map((l) => l.credit))) === 0;
+}
+
 export const createJournalEntrySchema = z.object({
   entryDate: z.string().datetime(),
   narration: z.string().max(2000).optional(),
   lines: z.array(journalEntryLineSchema).min(2),
 }).refine(data => {
-  const totalDebit = data.lines.reduce((s, l) => s + parseFloat(l.debit), 0);
-  const totalCredit = data.lines.reduce((s, l) => s + parseFloat(l.credit), 0);
-  return Math.abs(totalDebit - totalCredit) < 0.01;
+  return isJournalBalanced(data.lines);
 }, { message: "Journal entry must be balanced (total debits = total credits)" });
 
 export const updateJournalEntrySchema = z.object({
@@ -764,9 +767,7 @@ export const updateJournalEntrySchema = z.object({
   lines: z.array(journalEntryLineSchema).min(2).optional(),
 }).refine(data => {
   if (!data.lines) return true;
-  const totalDebit = data.lines.reduce((s, l) => s + parseFloat(l.debit), 0);
-  const totalCredit = data.lines.reduce((s, l) => s + parseFloat(l.credit), 0);
-  return Math.abs(totalDebit - totalCredit) < 0.01;
+  return isJournalBalanced(data.lines);
 }, { message: "Journal entry must be balanced (total debits = total credits)" });
 
 export const voidJournalEntrySchema = z.object({

@@ -562,7 +562,7 @@ export async function generateGSTR1(
   const refInvoiceNumbers = noteRefIds.length > 0
     ? await db.select({ id: invoices.id, invoiceNumber: invoices.invoiceNumber })
         .from(invoices)
-        .where(inArray(invoices.id, noteRefIds))
+        .where(and(inArray(invoices.id, noteRefIds), eq(invoices.businessId, businessId)))
     : [];
   const refInvoiceMap = new Map(refInvoiceNumbers.map((r) => [r.id, r.invoiceNumber]));
 

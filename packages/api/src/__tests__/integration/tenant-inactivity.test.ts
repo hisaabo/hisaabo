@@ -177,6 +177,14 @@ describe("recurring invoices after a pause", () => {
     expect(r.t.status).toBe("completed");
     expect(r.billed).toBe(0);
   });
+
+  it("closes a template that was already finished without logging skips", async () => {
+    const { db, after } = await dailyTemplate(20.5, { maxRuns: 3, totalRuns: 3 });
+    await processDueTemplates(db, { from: daysAgo(21), until: new Date() });
+    const r = await after();
+    expect(r).toMatchObject({ billed: 0, skipped: 0 });
+    expect(r.t.status).toBe("completed");
+  });
 });
 
 describe("owner reminders", () => {

@@ -1,7 +1,7 @@
 import { eq, and, sql, desc, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { getTenantDb, type TenantDatabase, invoices, invoiceItems, items, itemVariants, businesses, parties, shipments, itcLedgerEntries, eInvoiceConfigs } from "@hisaabo/db";
-import { createInvoiceSchema, idempotencyInputSchema, updateInvoiceStatusSchema, paginationSchema, documentTypes, invoiceChargeSchema, invoiceLineItemSchema, calcLineItem, calcInvoiceTotals, splitDocumentGst, validateInvoiceTotals, isRoundOffWithinBound, MAX_ROUND_OFF, checkInvoiceStatusTransition, checkInvoiceDeleteAllowed, canCreateDocumentType, SELLER_PURCHASE_DENIED_MESSAGE, money } from "@hisaabo/shared";
+import { getTenantDb, type TenantDatabase, invoices, invoiceItems, items, businesses, parties, shipments, eInvoiceConfigs } from "@hisaabo/db";
+import { createInvoiceSchema, idempotencyInputSchema, updateInvoiceStatusSchema, paginationSchema, documentTypes, invoiceChargeSchema, invoiceLineItemSchema, calcLineItem, calcInvoiceTotals, validateInvoiceTotals, isRoundOffWithinBound, MAX_ROUND_OFF, checkInvoiceStatusTransition, checkInvoiceDeleteAllowed, canCreateDocumentType, SELLER_PURCHASE_DENIED_MESSAGE, money } from "@hisaabo/shared";
 import { router, viewerProcedure, memberProcedure, adminProcedure } from "../trpc.js";
 import { TRPCError } from "@trpc/server";
 import { requireCan } from "../lib/permissions.js";
@@ -10,6 +10,9 @@ import { claimIdempotencyKey, completeIdempotencyKey, replayedRecordGone } from 
 import { applyDocumentCancel, applyInvoiceCancel, reverseDocumentEffects, staleEInvoiceErrorPatch } from "../lib/invoice-cancel.js";
 import { DOCUMENT_STOCK_EFFECT } from "../lib/document-stock-reversal.js";
 import { assertNoPaymentsOrActiveIrn } from "../lib/invoice-unlink-guard.js";
+import { recordPurchaseInvoiceItc, syncPurchaseInvoiceItc } from "../lib/itc-invoice-entry.js";
+import { assertLineItemsOwned } from "../lib/ownership.js";
+import { assertTotalCoversPaid, statusAfterTotalChange } from "../lib/invoice-total-change.js";
 import { escapeLike } from "../lib/escape-like.js";
 import { buildBusinessDateFilter } from "../lib/business-date.js";
 import { IRPClient, IRPError } from "../lib/irp-client.js";
@@ -18,9 +21,7 @@ import { mapInvoiceToIRP, foreignPartyReason } from "../lib/invoice-to-irp.js";
 import { applyStockDeltas } from "../lib/stock-adjust.js";
 import { decryptEInvoiceConfig } from "../lib/field-encryption.js";
 import { isPurchaseReversal, recordPurchaseReversalItc, removePurchaseReversalItc } from "../lib/itc-reversal-entries.js";
-import { isIntraStateSupply } from "../lib/gst-split.js";
 import { supplyKind } from "@hisaabo/shared";
-import { gstReturnPeriodOf } from "../lib/gst-period.js";
 
 /** A create response that carries a replay marker only when the caller sent an idempotencyKey. */
 type WithReplayFlag<T> = T & { idempotentReplay?: boolean };
@@ -280,7 +281,7 @@ export const invoiceRouter = router({
         }
       }
 
-      // Security: validate that every itemId in line items belongs to the current business.
+      // Security: validate that every itemId and variantId in line items belongs to the current business.
       // Without this an attacker could reference items from another business — which would
       // allow stock manipulation on entities they do not own.
       //
@@ -290,17 +291,7 @@ export const invoiceRouter = router({
       // rows in practice. Allowing soft-deleted items here is what lets
       // historical invoices still be re-submitted through the edit path
       // (or replayed via the CLI) without manual unsoft-deletion.
-      const lineItemIds = input.lineItems
-        .map((li) => li.itemId)
-        .filter((id): id is string => Boolean(id));
-      if (lineItemIds.length > 0) {
-        const ownedItems = await tx.select({ id: items.id })
-          .from(items)
-          .where(and(inArray(items.id, lineItemIds), eq(items.businessId, ctx.businessId)));
-        if (ownedItems.length !== new Set(lineItemIds).size) {
-          throw new TRPCError({ code: "BAD_REQUEST", message: "One or more items do not belong to this business" });
-        }
-      }
+      await assertLineItemsOwned(tx, ctx.businessId, input.lineItems);
 
       // Get and increment invoice number atomically
       const [biz] = await tx.select({
@@ -436,46 +427,7 @@ export const invoiceRouter = router({
 
       // Auto-create ITC (Input Tax Credit) ledger entry for purchase invoices
       // with GST. ITC is not available for composition scheme businesses.
-      if (input.type === "purchase" && parseFloat(totals.taxTotal) > 0) {
-        const [bizForItc] = await tx.select({
-          gstRegistrationType: businesses.gstRegistrationType,
-          gstin: businesses.gstin,
-          stateCode: businesses.stateCode,
-          state: businesses.state,
-        }).from(businesses).where(eq(businesses.id, ctx.businessId)).limit(1);
-
-        if (bizForItc?.gstRegistrationType !== "composition") {
-          const invoiceDate = input.invoiceDate ? new Date(input.invoiceDate) : new Date();
-          const returnPeriod = gstReturnPeriodOf(invoiceDate);
-
-          // The same test GSTR-3B and a purchase return's ITC entry use (state codes, then names)
-          const sameState = isIntraStateSupply(bizForItc, partyCheck);
-
-          // The one CGST/SGST split (per line, odd paisa to CGST: the e-invoice rule), shared with
-          // the ledger and the GST returns
-          let cgst = "0";
-          let sgst = "0";
-          let igst = "0";
-
-          if (sameState) {
-            [cgst, sgst] = splitDocumentGst(totals.taxTotal, processedItems.map((li) => li.taxAmount));
-          } else {
-            igst = money.add(totals.taxTotal, "0");
-          }
-
-          await tx.insert(itcLedgerEntries).values({
-            businessId: ctx.businessId,
-            invoiceId: invoice.id,
-            returnPeriod,
-            status: "available",
-            cgst,
-            sgst,
-            igst,
-            cess: "0",
-            isReverseCharge: input.isReverseCharge ?? false,
-          });
-        }
-      }
+      await recordPurchaseInvoiceItc(tx, invoice, processedItems.map((li) => li.taxAmount));
 
       await completeIdempotencyKey(tx, claim, invoice.id);
       return { replayed: false as const, invoice };
@@ -845,40 +797,19 @@ export const invoiceRouter = router({
           if (!partyCheck) {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Party not found in this business" });
           }
+          // payment.create refuses an invoice of another party; an edit must not get there either.
+          if (input.partyId !== existing.partyId && money.isPositive(existing.amountPaid)) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Cannot change the party while payments are allocated to this invoice. Remove payments first." });
+          }
         }
 
-        // Security: validate itemIds in line items belong to this business.
+        // Security: validate itemIds and variantIds in line items belong to this business.
         // Soft-delete note: like `create`, this is an ownership check, not
         // an active-state check. Allowing soft-deleted items keeps the
         // edit path working for historical invoices whose line items
         // reference rows the user has since removed from their catalog.
         if (input.lineItems) {
-          const updateLineItemIds = input.lineItems
-            .map((li) => li.itemId)
-            .filter((id): id is string => Boolean(id));
-          if (updateLineItemIds.length > 0) {
-            const ownedItems = await tx.select({ id: items.id })
-              .from(items)
-              .where(and(inArray(items.id, updateLineItemIds), eq(items.businessId, ctx.businessId)));
-            if (ownedItems.length !== new Set(updateLineItemIds).size) {
-              throw new TRPCError({ code: "BAD_REQUEST", message: "One or more items do not belong to this business" });
-            }
-          }
-
-          // Security: validate variantIds belong to items in this business.
-          // Same soft-delete rationale as above.
-          const updateVariantIds = input.lineItems
-            .map((li) => li.variantId)
-            .filter((id): id is string => Boolean(id));
-          if (updateVariantIds.length > 0) {
-            const ownedVariants = await tx.select({ id: itemVariants.id })
-              .from(itemVariants)
-              .innerJoin(items, eq(items.id, itemVariants.itemId))
-              .where(and(inArray(itemVariants.id, updateVariantIds), eq(items.businessId, ctx.businessId)));
-            if (ownedVariants.length !== new Set(updateVariantIds).size) {
-              throw new TRPCError({ code: "BAD_REQUEST", message: "One or more variants do not belong to this business" });
-            }
-          }
+          await assertLineItemsOwned(tx, ctx.businessId, input.lineItems);
         }
 
         // 2. Build update payload
@@ -941,9 +872,7 @@ export const invoiceRouter = router({
           });
           if (totalsError) throw new TRPCError({ code: "BAD_REQUEST", message: totalsError });
           const totals = calcInvoiceTotals(totalsInput);
-          if (money.compare(totals.total, existing.amountPaid) < 0) {
-            throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice total cannot be less than the amount already paid" });
-          }
+          assertTotalCoversPaid(existing.totalAmount, totals.total, existing.amountPaid);
 
           // Step 1: Read old line items to reverse their stock impact
           const oldLineItems = await tx.select({
@@ -1004,6 +933,38 @@ export const invoiceRouter = router({
           updates.taxAmount = totals.taxTotal;
           updates.discountAmount = totals.invoiceDiscountAmount;
           updates.totalAmount = totals.total;
+        } else if (input.charges !== undefined || input.roundOff !== undefined || input.invoiceDiscount !== undefined) {
+          // No new lines, but another part of the total changed: move the total by the
+          // difference (the lines, and so subtotal and tax, stay as saved).
+          const chargesSum = (list: unknown) =>
+            money.sum(((list as Array<{ amount: string }> | null) ?? []).map((c) => c.amount));
+          let total = existing.totalAmount;
+          if (input.charges !== undefined) {
+            total = money.add(money.sub(total, chargesSum(existing.charges)), chargesSum(updates.charges));
+          }
+          if (input.roundOff !== undefined) {
+            total = money.add(money.sub(total, existing.roundOff ?? "0"), input.roundOff);
+          }
+          if (input.invoiceDiscount !== undefined) {
+            const isPercent = input.invoiceDiscountType === "percent";
+            if (isPercent && money.compare(input.invoiceDiscount, "100") > 0) {
+              throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice discount cannot exceed 100%" });
+            }
+            const discount = isPercent ? money.percent(existing.subtotal, input.invoiceDiscount) : input.invoiceDiscount;
+            if (money.compare(discount, money.add(existing.subtotal, existing.taxAmount)) > 0) {
+              throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice discount cannot exceed the invoice subtotal plus tax" });
+            }
+            total = money.sub(money.add(total, existing.discountAmount), discount);
+            updates.discountAmount = discount;
+          }
+          if (money.compare(total, "0") < 0) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Invoice total cannot be negative" });
+          }
+          assertTotalCoversPaid(existing.totalAmount, total, existing.amountPaid);
+          updates.totalAmount = total;
+        }
+        if (updates.totalAmount !== undefined) {
+          updates.status = statusAfterTotalChange(existing.status, updates.totalAmount, existing.amountPaid);
         }
 
         // 5. Apply update
@@ -1011,6 +972,14 @@ export const invoiceRouter = router({
           .set(updates)
           .where(eq(invoices.id, input.id))
           .returning();
+
+        // A purchase invoice's ITC entry follows its saved tax, party and date.
+        if (result && result.type === "purchase" && result.documentType === "invoice") {
+          const savedLines = await tx.select({ taxAmount: invoiceItems.taxAmount })
+            .from(invoiceItems)
+            .where(eq(invoiceItems.invoiceId, result.id));
+          await syncPurchaseInvoiceItc(tx, result, savedLines.map((l) => l.taxAmount), existing.taxAmount);
+        }
 
         // A purchase-side reversal's negative ITC entry carries its tax, party and date: record it
         // again from the saved document so an edit never leaves it stale.

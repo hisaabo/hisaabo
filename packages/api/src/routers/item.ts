@@ -1692,6 +1692,7 @@ export const itemRouter = router({
             .innerJoin(items, eq(items.id, itemVariants.itemId))
             .where(and(
               eq(itemVariants.id, input.variantId),
+              eq(itemVariants.itemId, input.itemId),
               eq(items.businessId, ctx.businessId),
               isNull(items.deletedAt),
               isNull(itemVariants.deletedAt),

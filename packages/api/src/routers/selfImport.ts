@@ -9,7 +9,7 @@ import { TRPCError } from "@trpc/server";
 import { getTenantDb, businesses } from "@hisaabo/db";
 import { count as sqlCount } from "drizzle-orm";
 import { router, protectedProcedure } from "../trpc.js";
-import { requireTenantRole, OWNER_ROLES } from "../lib/tenant-access.js";
+import { assertApiKeyTenant, requireTenantRole, OWNER_ROLES } from "../lib/tenant-access.js";
 import { signImportToken } from "../lib/importToken.js";
 
 export const selfImportRouter = router({
@@ -25,6 +25,8 @@ export const selfImportRouter = router({
     .input(z.object({ tenantId: z.string().uuid() }))
     .mutation(async ({ input, ctx }) => {
       const { tenantId } = input;
+
+      assertApiKeyTenant(ctx, tenantId);
 
       // ── Owner check ────────────────────────────────────────────────────────
       await requireTenantRole(
