@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
-    "oxlint": "^1.98.0",
+    "oxlint": "^1.99.0",
     "turbo": "^2.11.17",
     "typescript": "^5.9.3"
   },
